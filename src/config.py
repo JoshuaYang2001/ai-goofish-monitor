@@ -18,19 +18,34 @@ STATE_FILE = None  # 运行时通过 get_state_file() 获取
 def get_state_file() -> str:
     """
     获取当前使用的状态文件
-    优先返回 state/ 目录下的第一个账户文件，如果没有则返回 xianyu_state.json
+    API/worker 租户上下文内优先读取租户账号目录；独立旧版 CLI 保持根目录兼容。
     """
     import glob
-    # 优先使用 state/ 目录下的账户文件
-    state_files = glob.glob(os.path.join(STATE_DIR, "*.json"))
+    from src.infrastructure.config.env_manager import env_manager
+    from src.tenancy.context import has_tenant_context
+    from src.tenancy.paths import tenant_path
+
+    configured_dir = env_manager.get_value("ACCOUNT_STATE_DIR", STATE_DIR) or STATE_DIR
+    configured_dir = configured_dir.strip().strip("\"'") or STATE_DIR
+    if os.path.isabs(configured_dir):
+        state_dir = configured_dir
+    elif has_tenant_context():
+        state_dir = tenant_path(configured_dir)
+    else:
+        state_dir = configured_dir
+
+    state_files = glob.glob(os.path.join(state_dir, "*.json"))
     if state_files:
-        # 返回第一个账户文件
         return sorted(state_files)[0]
-    # 回退到旧的 xianyu_state.json
-    legacy_file = "xianyu_state.json"
+
+    legacy_file = (
+        tenant_path("xianyu_state.json")
+        if has_tenant_context()
+        else "xianyu_state.json"
+    )
     if os.path.exists(legacy_file):
         return legacy_file
-    return os.path.join(STATE_DIR, "default.json")
+    return os.path.join(state_dir, "default.json")
 
 # 任务隔离的临时图片目录前缀
 TASK_IMAGE_DIR_PREFIX = "task_images_"
