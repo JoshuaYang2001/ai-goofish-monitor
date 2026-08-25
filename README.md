@@ -186,6 +186,10 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest
 cd web-ui && npm run build
 ```
 
+### 功能开发文档
+
+- [闲鱼商品草稿导入与人工确认发布](docs/XIANYU_LISTING_DRAFT_AND_PREFILL.md)：记录单品导入、草稿状态、发布预填、浏览器生命周期、换电脑开发和本地数据迁移注意事项。
+
 ### 任务创建 API
 
 <details>
