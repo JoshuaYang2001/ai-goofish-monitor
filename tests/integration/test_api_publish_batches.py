@@ -34,6 +34,9 @@ class FakeBrowserManager:
     async def close(self, batch_id):
         await self.clear_current_job(batch_id)
 
+    async def detach(self, batch_id):
+        await self.clear_current_job(batch_id)
+
 
 def test_publish_batch_api_human_confirmation_flow(tmp_path, monkeypatch):
     monkeypatch.setenv("TENANT_DATA_ROOT", str(tmp_path / "tenants"))

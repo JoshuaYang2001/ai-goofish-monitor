@@ -158,7 +158,7 @@ async function prepareNextJob() {
   publishWorking.value = true
   try {
     activeBatch.value = await prepareNextPublishJob(activeBatch.value.id)
-    toast({ title: '预填完成', description: '请在新打开的闲鱼窗口检查内容并手动点击“发布”' })
+    toast({ title: '已预填，请人工审核', description: '闲鱼页面会保持打开；请检查内容并由你手动点击“发布”' })
   } catch (error) {
     toast({ title: '预填失败', description: error instanceof Error ? error.message : '请检查登录状态和草稿内容', variant: 'destructive' })
     activeBatch.value = await getPublishBatch(activeBatch.value.id).catch(() => activeBatch.value)
@@ -402,7 +402,7 @@ onMounted(async () => {
           </div>
 
           <div v-if="awaitingJob" class="rounded-xl border border-blue-200 bg-blue-50 p-4">
-            <p class="font-bold text-blue-900">等待你在闲鱼窗口确认</p>
+            <p class="font-bold text-blue-900">已预填，请在闲鱼页面检查并手动发布</p>
             <p class="mt-1 text-sm text-blue-700">{{ awaitingJob.draft_title }}</p>
             <ol class="mt-3 list-inside list-decimal space-y-1 text-sm text-blue-800">
               <li>检查图片、描述、价格和发货设置</li>

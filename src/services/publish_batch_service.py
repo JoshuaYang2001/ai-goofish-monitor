@@ -70,10 +70,7 @@ class PublishBatchService:
             await self.repository.set_job_status(
                 job.id, "failed", error=error, draft_status="failed"
             )
-            await self.browser_manager.clear_current_job(batch_id)
-            updated = await self.get_batch(batch_id)
-            if updated.status == "completed":
-                await self.browser_manager.close(batch_id)
+            await self.browser_manager.close(batch_id)
             raise
         await self.repository.set_job_status(job.id, "awaiting_confirmation")
         return await self.get_batch(batch_id)
@@ -95,10 +92,9 @@ class PublishBatchService:
             published_item_id=published_item_id,
             draft_status="published",
         )
-        await self.browser_manager.clear_current_job(batch_id)
+        # 人工发布完成后只断开 Playwright 控制，不关闭用户正在查看的窗口。
+        await self.browser_manager.detach(batch_id)
         updated = await self.get_batch(batch_id)
-        if updated.status == "completed":
-            await self.browser_manager.close(batch_id)
         return updated
 
     async def skip_job(self, batch_id: int, job_id: int) -> PublishBatch:
@@ -111,10 +107,8 @@ class PublishBatchService:
         await self.repository.set_job_status(
             job_id, "skipped", error="用户跳过", draft_status="ready"
         )
-        await self.browser_manager.clear_current_job(batch_id)
+        await self.browser_manager.close(batch_id)
         updated = await self.get_batch(batch_id)
-        if updated.status == "completed":
-            await self.browser_manager.close(batch_id)
         return updated
 
     async def cancel_batch(self, batch_id: int) -> PublishBatch:

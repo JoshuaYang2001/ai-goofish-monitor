@@ -6,7 +6,12 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import socket
+import subprocess
+import uuid
+from asyncio import sleep
+from contextlib import suppress
 from decimal import Decimal, InvalidOperation
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,11 +26,11 @@ from src.infrastructure.config.env_manager import env_manager
 from src.scraper import (
     _build_context_overrides,
     _build_extra_headers,
-    _clean_kwargs,
     _default_context_options,
     _is_login_url,
 )
 from src.tenancy.paths import tenant_path
+from src.tenancy.context import current_tenant_id, tenant_scope
 
 
 PUBLISH_URL = "https://www.goofish.com/publish"
@@ -33,6 +38,7 @@ ACCOUNT_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,50}$")
 DEFAULT_IMAGE_HOST_SUFFIXES = ("alicdn.com", "tbcdn.cn", "taobaocdn.com")
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
 MAX_IMAGES = 9
+DEVTOOLS_START_TIMEOUT_SECONDS = 15
 
 
 class PublishPreparationError(RuntimeError):
@@ -49,20 +55,28 @@ class PublishBrowserSession:
     browser: Browser
     context: BrowserContext
     page: Page
+    process: subprocess.Popen
+    profile_dir: Path
     job_id: int | None = None
+    manual_review: bool = False
 
 
 class XianyuPublishBrowserManager:
     def __init__(self):
-        self._sessions: dict[int, PublishBrowserSession] = {}
+        self._sessions: dict[tuple[str, int], PublishBrowserSession] = {}
+
+    @staticmethod
+    def _session_key(batch_id: int) -> tuple[str, int]:
+        return current_tenant_id(required=False), batch_id
 
     def has_active_job(self, batch_id: int, job_id: int) -> bool:
-        session = self._sessions.get(batch_id)
+        session = self._sessions.get(self._session_key(batch_id))
         return bool(
             session
             and session.job_id == job_id
             and not session.page.is_closed()
             and session.browser.is_connected()
+            and session.process.poll() is None
         )
 
     async def prepare(
@@ -110,6 +124,7 @@ class XianyuPublishBrowserManager:
                 if written_price != expected_price:
                     raise PublishPreparationError("商品价格未能写入发布页")
             session.job_id = job_id
+            session.manual_review = True
             await page.bring_to_front()
         except PublishPreparationError:
             raise
@@ -119,7 +134,7 @@ class XianyuPublishBrowserManager:
     async def verify_human_published(
         self, batch_id: int, job_id: int
     ) -> tuple[str | None, str | None]:
-        session = self._sessions.get(batch_id)
+        session = self._sessions.get(self._session_key(batch_id))
         if not session or session.job_id != job_id or session.page.is_closed():
             raise PublishConfirmationError("发布窗口已关闭，请重新打开并完成发布")
         page = session.page
@@ -136,31 +151,52 @@ class XianyuPublishBrowserManager:
         return current_url if current_url != PUBLISH_URL else None, item_id
 
     async def clear_current_job(self, batch_id: int) -> None:
-        session = self._sessions.get(batch_id)
+        session = self._sessions.get(self._session_key(batch_id))
         if session:
             session.job_id = None
 
     async def close(self, batch_id: int) -> None:
-        session = self._sessions.pop(batch_id, None)
+        session = self._sessions.pop(self._session_key(batch_id), None)
         if not session:
             return
-        try:
+        with suppress(Exception):
             await session.context.close()
-        finally:
-            try:
-                await session.browser.close()
-            finally:
+        with suppress(Exception):
+            await session.browser.close()
+        with suppress(Exception):
+            await session.playwright.stop()
+        _terminate_process(session.process)
+        shutil.rmtree(session.profile_dir, ignore_errors=True)
+
+    async def detach(self, batch_id: int) -> None:
+        """停止自动化控制，但保留已交给用户人工审核的浏览器窗口。"""
+        session = self._sessions.pop(self._session_key(batch_id), None)
+        if session:
+            with suppress(Exception):
                 await session.playwright.stop()
 
-    async def close_all(self) -> None:
-        for batch_id in list(self._sessions):
-            await self.close(batch_id)
+    async def close_all(self, *, preserve_manual_review: bool = True) -> None:
+        for tenant_id, batch_id in list(self._sessions):
+            session = self._sessions.get((tenant_id, batch_id))
+            if not session:
+                continue
+            with tenant_scope(tenant_id):
+                if preserve_manual_review and session.manual_review:
+                    await self.detach(batch_id)
+                else:
+                    await self.close(batch_id)
 
     async def _get_or_create_session(
         self, batch_id: int, account_name: str
     ) -> PublishBrowserSession:
-        existing = self._sessions.get(batch_id)
-        if existing and existing.browser.is_connected() and not existing.page.is_closed():
+        session_key = self._session_key(batch_id)
+        existing = self._sessions.get(session_key)
+        if (
+            existing
+            and existing.browser.is_connected()
+            and not existing.page.is_closed()
+            and existing.process.poll() is None
+        ):
             return existing
         if existing:
             await self.close(batch_id)
@@ -171,37 +207,171 @@ class XianyuPublishBrowserManager:
                 snapshot = json.loads(await file.read())
         except (OSError, json.JSONDecodeError) as exc:
             raise PublishPreparationError(f"无法读取闲鱼账号状态：{account_name}") from exc
+        if not isinstance(snapshot, dict):
+            raise PublishPreparationError(f"闲鱼账号状态格式无效：{account_name}")
 
-        playwright = await async_playwright().start()
+        profile_dir = Path(
+            tenant_path(
+                f"state/publish_browser_profiles/{batch_id}-{uuid.uuid4().hex}"
+            )
+        )
+        profile_dir.mkdir(parents=True, exist_ok=False)
         try:
+            playwright = await async_playwright().start()
+        except Exception:
+            shutil.rmtree(profile_dir, ignore_errors=True)
+            raise
+        process: subprocess.Popen | None = None
+        try:
+            context_options = _default_context_options()
+            if any(
+                key in snapshot for key in ("env", "headers", "page", "storage")
+            ):
+                context_options.update(_build_context_overrides(snapshot))
             launch_args = [
                 "--disable-blink-features=AutomationControlled",
                 "--disable-dev-shm-usage",
                 "--no-sandbox",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--remote-debugging-address=127.0.0.1",
+                "--remote-debugging-port=0",
+                f"--user-data-dir={profile_dir}",
             ]
-            browser = await playwright.chromium.launch(
-                channel="chrome", headless=False, args=launch_args
+            if context_options.get("user_agent"):
+                launch_args.append(f"--user-agent={context_options['user_agent']}")
+            if context_options.get("locale"):
+                launch_args.append(f"--lang={context_options['locale']}")
+            viewport = context_options.get("viewport") or {}
+            if viewport.get("width") and viewport.get("height"):
+                launch_args.append(
+                    f"--window-size={viewport['width']},{viewport['height']}"
+                )
+            process = _launch_detached_browser(
+                _resolve_browser_executable(playwright), launch_args
             )
-            context_options = _default_context_options()
-            storage_state: str | dict = state_path
-            if isinstance(snapshot, dict) and any(
-                key in snapshot for key in ("env", "headers", "page", "storage")
-            ):
-                storage_state = {"cookies": snapshot.get("cookies", [])}
-                context_options.update(_build_context_overrides(snapshot))
-                headers = _build_extra_headers(snapshot.get("headers"))
-                if headers:
-                    context_options["extra_http_headers"] = headers
-            context = await browser.new_context(
-                storage_state=storage_state, **_clean_kwargs(context_options)
+            devtools_url = await _wait_for_devtools_url(profile_dir, process)
+            browser = await playwright.chromium.connect_over_cdp(
+                devtools_url, timeout=DEVTOOLS_START_TIMEOUT_SECONDS * 1000
             )
-            page = await context.new_page()
+            if not browser.contexts:
+                raise PublishPreparationError("无法连接持久化发布浏览器上下文")
+            context = browser.contexts[0]
+            await _restore_browser_state(context, snapshot)
+            headers = _build_extra_headers(snapshot.get("headers"))
+            if headers:
+                await context.set_extra_http_headers(headers)
+            if context_options.get("geolocation"):
+                await context.set_geolocation(context_options["geolocation"])
+            if context_options.get("permissions"):
+                await context.grant_permissions(context_options["permissions"])
+            pages = [candidate for candidate in context.pages if not candidate.is_closed()]
+            page = pages[0] if pages else await context.new_page()
+            if viewport.get("width") and viewport.get("height"):
+                await page.set_viewport_size(viewport)
         except Exception:
-            await playwright.stop()
+            try:
+                await playwright.stop()
+            finally:
+                if process is not None:
+                    _terminate_process(process)
+                shutil.rmtree(profile_dir, ignore_errors=True)
             raise
-        session = PublishBrowserSession(playwright, browser, context, page)
-        self._sessions[batch_id] = session
+        session = PublishBrowserSession(
+            playwright, browser, context, page, process, profile_dir
+        )
+        self._sessions[session_key] = session
         return session
+
+
+def _resolve_browser_executable(playwright: Playwright) -> str:
+    configured = os.getenv("PUBLISH_BROWSER_EXECUTABLE_PATH", "").strip()
+    candidates = [
+        configured,
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        str(
+            Path.home()
+            / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        ),
+        shutil.which("google-chrome") or "",
+        shutil.which("google-chrome-stable") or "",
+        shutil.which("chromium") or "",
+        shutil.which("chromium-browser") or "",
+        playwright.chromium.executable_path,
+    ]
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return candidate
+    raise PublishPreparationError(
+        "未找到可用的 Chrome/Chromium，请设置 PUBLISH_BROWSER_EXECUTABLE_PATH"
+    )
+
+
+def _launch_detached_browser(executable: str, args: list[str]) -> subprocess.Popen:
+    kwargs: dict = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "DETACHED_PROCESS", 0)
+        )
+    else:
+        kwargs["start_new_session"] = True
+    return subprocess.Popen([executable, *args], **kwargs)
+
+
+async def _wait_for_devtools_url(
+    profile_dir: Path, process: subprocess.Popen
+) -> str:
+    port_file = profile_dir / "DevToolsActivePort"
+    for _ in range(DEVTOOLS_START_TIMEOUT_SECONDS * 10):
+        if process.poll() is not None:
+            raise PublishPreparationError("发布浏览器启动失败")
+        try:
+            port = int(port_file.read_text(encoding="utf-8").splitlines()[0])
+            return f"http://127.0.0.1:{port}"
+        except (OSError, ValueError, IndexError):
+            await sleep(0.1)
+    raise PublishPreparationError("等待发布浏览器启动超时")
+
+
+async def _restore_browser_state(
+    context: BrowserContext, snapshot: dict
+) -> None:
+    cookies = snapshot.get("cookies", []) if isinstance(snapshot, dict) else []
+    if cookies:
+        await context.add_cookies(cookies)
+    origins = snapshot.get("origins", []) if isinstance(snapshot, dict) else []
+    storage_by_origin = {
+        origin.get("origin"): origin.get("localStorage", [])
+        for origin in origins
+        if origin.get("origin") and origin.get("localStorage")
+    }
+    if storage_by_origin:
+        serialized = json.dumps(storage_by_origin, ensure_ascii=False)
+        await context.add_init_script(
+            script=f"""
+                const storageByOrigin = {serialized};
+                for (const item of storageByOrigin[location.origin] || []) {{
+                    localStorage.setItem(item.name, item.value);
+                }}
+            """
+        )
+
+
+def _terminate_process(process: subprocess.Popen) -> None:
+    if process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
 
 
 def _resolve_account_state_path(account_name: str) -> str:

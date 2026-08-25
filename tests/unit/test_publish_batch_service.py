@@ -14,6 +14,7 @@ class FakeBrowserManager:
     def __init__(self):
         self.prepared = []
         self.closed = []
+        self.detached = []
         self.current_jobs = set()
 
     def has_active_job(self, batch_id, job_id):
@@ -34,6 +35,10 @@ class FakeBrowserManager:
 
     async def close(self, batch_id):
         self.closed.append(batch_id)
+        await self.clear_current_job(batch_id)
+
+    async def detach(self, batch_id):
+        self.detached.append(batch_id)
         await self.clear_current_job(batch_id)
 
 
@@ -68,11 +73,14 @@ def test_publish_batch_prepare_confirm_and_skip(tmp_path):
     current = next(job for job in prepared.jobs if job.status == "awaiting_confirmation")
     assert current.draft_id == first.id
     assert browser.prepared == [(batch.id, current.id, "acc", first.id)]
+    assert browser.closed == []
 
     confirmed = asyncio.run(service.confirm_published(batch.id, current.id))
     assert confirmed.jobs[0].status == "published"
     assert confirmed.jobs[0].published_item_id == "90001"
     assert asyncio.run(draft_repository.find_by_id(first.id)).status == "published"
+    assert browser.detached == [batch.id]
+    assert browser.closed == []
 
     prepared = asyncio.run(service.prepare_next(batch.id))
     current = next(job for job in prepared.jobs if job.status == "awaiting_confirmation")
