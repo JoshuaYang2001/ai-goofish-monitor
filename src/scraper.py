@@ -1406,12 +1406,14 @@ async def scrape_item_by_id(item_id: str) -> Optional[Dict]:
                         "item_id": item_id,
                         "商品 ID": item_id,
                         "商品标题": item_do.get("title", ""),
+                        "商品描述": item_do.get("desc") or item_do.get("description") or "",
                         "当前售价": price_value,
                         "商品链接": item_url,
                         "想要人数": item_do.get("wantCnt"),
                         "浏览量": item_do.get("browseCnt"),
                         "卖家 ID": seller_do.get("sellerId"),
                         "卖家昵称": seller_do.get("nick"),
+                        "卖家主页": seller_do.get("userUrl") or seller_do.get("profileUrl"),
                         "芝麻信用": seller_do.get("zhimaLevelInfo", {}).get("levelName"),
                     }
 

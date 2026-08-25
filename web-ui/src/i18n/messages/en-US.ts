@@ -20,6 +20,7 @@ const enUS = {
     logs: 'Logs',
     settings: 'Settings',
     sellers: 'Sellers',
+    products: 'Product Drafts',
   },
   common: {
     cancel: 'Cancel',
@@ -75,6 +76,7 @@ const enUS = {
     changes: 'Metric Changes',
     logs: 'Logs',
     sellers: 'Sellers',
+    products: 'Product Drafts',
     settings: 'Settings',
     systemStatus: 'System Status',
     backendConnected: 'Realtime backend connected',

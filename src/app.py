@@ -19,6 +19,7 @@ from src.api.routes import (
     tasks,
     websocket,
     accounts,
+    listing_drafts,
 )
 from src.api.dependencies import (
     set_process_service,
@@ -140,6 +141,7 @@ app.include_router(login_state.router, dependencies=tenant_dependencies)
 app.include_router(accounts.router, dependencies=tenant_dependencies)
 app.include_router(metrics.router, dependencies=tenant_dependencies)
 app.include_router(sellers.router, dependencies=tenant_dependencies)
+app.include_router(listing_drafts.router, dependencies=tenant_dependencies)
 app.include_router(websocket.router)
 
 # 挂载静态文件

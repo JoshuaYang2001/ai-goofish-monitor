@@ -47,6 +47,12 @@ const routes = [
         meta: { titleKey: 'routes.results', requiresAuth: true },
       },
       {
+        path: 'products',
+        name: 'ListingDrafts',
+        component: () => import('@/views/ListingDraftsView.vue'),
+        meta: { titleKey: 'routes.products', requiresAuth: true },
+      },
+      {
         path: 'changes',
         name: 'MetricChanges',
         component: () => import('@/views/MetricsChangesView.vue'),

@@ -191,6 +191,34 @@ SCHEMA_STATEMENTS = (
     """
     CREATE INDEX IF NOT EXISTS idx_app_settings_key ON app_settings(key)
     """,
+    """
+    CREATE TABLE IF NOT EXISTS listing_drafts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source_platform TEXT NOT NULL,
+        source_url TEXT NOT NULL,
+        source_item_id TEXT NOT NULL,
+        source_seller_id TEXT,
+        source_seller_name TEXT,
+        source_shop_url TEXT,
+        import_source_type TEXT NOT NULL DEFAULT 'item',
+        import_batch_id TEXT,
+        source_snapshot_json TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        price TEXT,
+        images_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'draft'
+            CHECK(status IN ('draft', 'ready', 'publishing', 'published', 'failed')),
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(source_platform, source_item_id)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_listing_drafts_status_updated
+    ON listing_drafts(status, updated_at DESC)
+    """,
 )
 
 

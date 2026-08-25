@@ -8,6 +8,9 @@ from src.services.notification_service import NotificationService, build_notific
 from src.services.process_service import ProcessService
 from src.services.scheduler_service import SchedulerService
 from src.infrastructure.persistence.sqlite_task_repository import SqliteTaskRepository
+from src.infrastructure.external.xianyu_listing_collector import XianyuListingCollector
+from src.infrastructure.persistence.sqlite_listing_draft_repository import SqliteListingDraftRepository
+from src.services.listing_draft_service import ListingDraftService
 
 
 # 全局 ProcessService 实例（将在 app.py 中设置）
@@ -37,6 +40,13 @@ def get_task_service() -> TaskService:
 def get_notification_service() -> NotificationService:
     """获取通知服务实例"""
     return build_notification_service()
+
+
+def get_listing_draft_service() -> ListingDraftService:
+    return ListingDraftService(
+        SqliteListingDraftRepository(),
+        XianyuListingCollector(),
+    )
 
 
 def get_process_service() -> ProcessService:
