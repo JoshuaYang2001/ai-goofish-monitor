@@ -11,6 +11,9 @@ from src.infrastructure.persistence.sqlite_task_repository import SqliteTaskRepo
 from src.infrastructure.external.xianyu_listing_collector import XianyuListingCollector
 from src.infrastructure.persistence.sqlite_listing_draft_repository import SqliteListingDraftRepository
 from src.services.listing_draft_service import ListingDraftService
+from src.infrastructure.external.xianyu_publish_browser import publish_browser_manager
+from src.infrastructure.persistence.sqlite_publish_batch_repository import SqlitePublishBatchRepository
+from src.services.publish_batch_service import PublishBatchService
 
 
 # 全局 ProcessService 实例（将在 app.py 中设置）
@@ -46,6 +49,14 @@ def get_listing_draft_service() -> ListingDraftService:
     return ListingDraftService(
         SqliteListingDraftRepository(),
         XianyuListingCollector(),
+    )
+
+
+def get_publish_batch_service() -> PublishBatchService:
+    return PublishBatchService(
+        SqlitePublishBatchRepository(),
+        SqliteListingDraftRepository(),
+        publish_browser_manager,
     )
 
 

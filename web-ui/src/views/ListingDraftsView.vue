@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Box, ExternalLink, ImagePlus, LoaderCircle, Pencil, Plus, RotateCw } from 'lucide-vue-next'
+import { Box, CheckCircle2, ExternalLink, ImagePlus, LoaderCircle, Pencil, Plus, RotateCw, Send } from 'lucide-vue-next'
 import { getListingDrafts, importListing, updateListingDraft } from '@/api/listing-drafts'
+import { listAccounts, type AccountItem } from '@/api/accounts'
+import { cancelPublishBatch, confirmPublishJob, createPublishBatch, getPublishBatch, prepareNextPublishJob, skipPublishJob } from '@/api/publish-batches'
 import type { ListingDraft, ListingDraftStatus, ListingDraftUpdate } from '@/types/listing-draft'
+import type { PublishBatch, PublishJob, PublishJobStatus } from '@/types/publish-batch'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -10,6 +13,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import { Checkbox } from '@/components/ui/checkbox'
 import { useToast } from '@/components/ui/toast/use-toast'
 
 const { toast } = useToast()
@@ -22,6 +26,13 @@ const activeStatus = ref<ListingDraftStatus | 'all'>('all')
 const dialogOpen = ref(false)
 const selectedId = ref<number | null>(null)
 const form = ref({ title: '', description: '', price: '', images: [] as string[] })
+const accounts = ref<AccountItem[]>([])
+const selectedDraftIds = ref<number[]>([])
+const publishDialogOpen = ref(false)
+const publishWorking = ref(false)
+const selectedAccountName = ref('')
+const activeBatch = ref<PublishBatch | null>(null)
+const ACTIVE_BATCH_STORAGE_KEY = 'activePublishBatchId'
 
 const statuses: Array<{ value: ListingDraftStatus | 'all'; label: string }> = [
   { value: 'all', label: '全部' },
@@ -40,6 +51,15 @@ const filteredDrafts = computed(() => activeStatus.value === 'all'
   ? drafts.value
   : drafts.value.filter((draft) => draft.status === activeStatus.value))
 
+const awaitingJob = computed(() => activeBatch.value?.jobs.find((job) => job.status === 'awaiting_confirmation') ?? null)
+const hasQueuedJobs = computed(() => activeBatch.value?.jobs.some((job) => ['queued', 'preparing'].includes(job.status)) ?? false)
+const completedJobCount = computed(() => activeBatch.value?.jobs.filter((job) => ['published', 'skipped', 'failed'].includes(job.status)).length ?? 0)
+
+const publishJobLabels: Record<PublishJobStatus, string> = {
+  queued: '等待预填', preparing: '正在预填', awaiting_confirmation: '等待人工发布',
+  published: '已发布', skipped: '已跳过', failed: '失败',
+}
+
 function countStatus(status: ListingDraftStatus | 'all') {
   return status === 'all' ? drafts.value.length : drafts.value.filter((item) => item.status === status).length
 }
@@ -52,6 +72,27 @@ async function loadDrafts() {
     toast({ title: '加载失败', description: error instanceof Error ? error.message : '无法加载商品草稿', variant: 'destructive' })
   } finally {
     loading.value = false
+  }
+}
+
+async function loadAccounts() {
+  try {
+    accounts.value = await listAccounts()
+    if (!selectedAccountName.value && accounts.value[0]) selectedAccountName.value = accounts.value[0].name
+  } catch (error) {
+    toast({ title: '账号加载失败', description: error instanceof Error ? error.message : '无法加载闲鱼账号', variant: 'destructive' })
+  }
+}
+
+async function restoreActiveBatch() {
+  const stored = window.localStorage.getItem(ACTIVE_BATCH_STORAGE_KEY)
+  if (!stored || !/^\d+$/.test(stored)) return
+  try {
+    const batch = await getPublishBatch(Number(stored))
+    if (batch.status === 'active') activeBatch.value = batch
+    else window.localStorage.removeItem(ACTIVE_BATCH_STORAGE_KEY)
+  } catch {
+    window.localStorage.removeItem(ACTIVE_BATCH_STORAGE_KEY)
   }
 }
 
@@ -80,6 +121,101 @@ function openEditor(draft: ListingDraft) {
     images: [...draft.images],
   }
   dialogOpen.value = true
+}
+
+function toggleDraftSelection(draftId: number, selected: boolean) {
+  selectedDraftIds.value = selected
+    ? [...new Set([...selectedDraftIds.value, draftId])]
+    : selectedDraftIds.value.filter((id) => id !== draftId)
+}
+
+function openPublishDialog() {
+  if (!activeBatch.value && !selectedDraftIds.value.length) {
+    toast({ title: '请先选择商品', description: '只能选择状态为“准备发布”的草稿' })
+    return
+  }
+  publishDialogOpen.value = true
+}
+
+async function startPublishBatch() {
+  if (!selectedAccountName.value || !selectedDraftIds.value.length) return
+  publishWorking.value = true
+  try {
+    activeBatch.value = await createPublishBatch(selectedAccountName.value, selectedDraftIds.value)
+    window.localStorage.setItem(ACTIVE_BATCH_STORAGE_KEY, String(activeBatch.value.id))
+    selectedDraftIds.value = []
+    await loadDrafts()
+    toast({ title: '发布批次已创建', description: '点击“打开下一件”后会启动闲鱼发布窗口' })
+  } catch (error) {
+    toast({ title: '创建失败', description: error instanceof Error ? error.message : '无法创建发布批次', variant: 'destructive' })
+  } finally {
+    publishWorking.value = false
+  }
+}
+
+async function prepareNextJob() {
+  if (!activeBatch.value) return
+  publishWorking.value = true
+  try {
+    activeBatch.value = await prepareNextPublishJob(activeBatch.value.id)
+    toast({ title: '预填完成', description: '请在新打开的闲鱼窗口检查内容并手动点击“发布”' })
+  } catch (error) {
+    toast({ title: '预填失败', description: error instanceof Error ? error.message : '请检查登录状态和草稿内容', variant: 'destructive' })
+    activeBatch.value = await getPublishBatch(activeBatch.value.id).catch(() => activeBatch.value)
+    await loadDrafts()
+  } finally {
+    publishWorking.value = false
+  }
+}
+
+async function confirmCurrentJob(job: PublishJob) {
+  if (!activeBatch.value) return
+  publishWorking.value = true
+  try {
+    activeBatch.value = await confirmPublishJob(activeBatch.value.id, job.id)
+    toast({ title: '发布已确认', description: '系统已记录闲鱼发布结果' })
+    await syncBatchCompletion()
+  } catch (error) {
+    toast({ title: '尚未确认成功', description: error instanceof Error ? error.message : '请先在闲鱼窗口完成发布', variant: 'destructive' })
+  } finally {
+    publishWorking.value = false
+  }
+}
+
+async function skipCurrentJob(job: PublishJob) {
+  if (!activeBatch.value) return
+  publishWorking.value = true
+  try {
+    activeBatch.value = await skipPublishJob(activeBatch.value.id, job.id)
+    toast({ title: '已跳过', description: '该商品已恢复为 ready，可稍后重新发布' })
+    await syncBatchCompletion()
+  } catch (error) {
+    toast({ title: '跳过失败', description: error instanceof Error ? error.message : '请稍后重试', variant: 'destructive' })
+  } finally {
+    publishWorking.value = false
+  }
+}
+
+async function cancelCurrentBatch() {
+  if (!activeBatch.value) return
+  publishWorking.value = true
+  try {
+    activeBatch.value = await cancelPublishBatch(activeBatch.value.id)
+    await syncBatchCompletion()
+    publishDialogOpen.value = false
+    toast({ title: '发布批次已取消', description: '未处理商品已恢复为 ready' })
+  } catch (error) {
+    toast({ title: '取消失败', description: error instanceof Error ? error.message : '请稍后重试', variant: 'destructive' })
+  } finally {
+    publishWorking.value = false
+  }
+}
+
+async function syncBatchCompletion() {
+  if (activeBatch.value?.status !== 'active') {
+    window.localStorage.removeItem(ACTIVE_BATCH_STORAGE_KEY)
+  }
+  await loadDrafts()
 }
 
 function addImage() {
@@ -117,14 +253,16 @@ function formatDate(value: string) {
   return new Date(value).toLocaleString('zh-CN')
 }
 
-onMounted(loadDrafts)
+onMounted(async () => {
+  await Promise.all([loadDrafts(), loadAccounts(), restoreActiveBatch()])
+})
 </script>
 
 <template>
   <div class="space-y-6">
     <div>
       <h2 class="text-2xl font-bold text-slate-900">商品库 / 待发布</h2>
-      <p class="mt-1 text-sm text-slate-500">从闲鱼单品链接生成可编辑草稿；当前不会自动发布。</p>
+      <p class="mt-1 text-sm text-slate-500">从闲鱼单品链接生成草稿，并可批量预填发布页；最终提交始终由你确认。</p>
     </div>
 
     <Card>
@@ -157,6 +295,12 @@ onMounted(loadDrafts)
       <Button size="sm" variant="ghost" class="ml-auto" :disabled="loading" @click="loadDrafts">
         <RotateCw class="mr-2 h-4 w-4" :class="{ 'animate-spin': loading }" />刷新
       </Button>
+      <Button v-if="activeBatch?.status === 'active'" size="sm" @click="openPublishDialog">
+        <Send class="mr-2 h-4 w-4" />继续批次 #{{ activeBatch.id }}
+      </Button>
+      <Button v-else size="sm" :disabled="!selectedDraftIds.length" @click="openPublishDialog">
+        <Send class="mr-2 h-4 w-4" />批量预填（{{ selectedDraftIds.length }}）
+      </Button>
     </div>
 
     <div v-if="loading && !drafts.length" class="py-16 text-center text-slate-500">正在加载商品草稿...</div>
@@ -169,6 +313,12 @@ onMounted(loadDrafts)
     <div v-else class="grid gap-4">
       <Card v-for="draft in filteredDrafts" :key="draft.id">
         <CardContent class="flex flex-col gap-4 p-5 sm:flex-row sm:items-center">
+          <Checkbox
+            v-if="draft.status === 'ready' && !activeBatch"
+            :model-value="selectedDraftIds.includes(draft.id)"
+            :aria-label="`选择 ${draft.title}`"
+            @update:model-value="toggleDraftSelection(draft.id, $event === true)"
+          />
           <div class="h-24 w-24 shrink-0 overflow-hidden rounded-xl bg-slate-100">
             <img v-if="draft.images[0]" :src="draft.images[0]" :alt="draft.title" class="h-full w-full object-cover" />
             <div v-else class="flex h-full items-center justify-center"><ImagePlus class="h-7 w-7 text-slate-300" /></div>
@@ -221,6 +371,77 @@ onMounted(loadDrafts)
           <Button :disabled="saving || !form.title.trim()" @click="saveDraft('ready')">
             <LoaderCircle v-if="saving" class="mr-2 h-4 w-4 animate-spin" />标记为准备发布
           </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <Dialog v-model:open="publishDialogOpen">
+      <DialogContent class="max-h-[90vh] max-w-2xl overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>批量预填 / 人工确认发布</DialogTitle>
+          <DialogDescription>系统只填写图片、描述和价格，不会点击闲鱼最终“发布”按钮。</DialogDescription>
+        </DialogHeader>
+
+        <div v-if="!activeBatch" class="space-y-5 py-2">
+          <div class="rounded-lg bg-amber-50 p-4 text-sm text-amber-800">
+            已选择 {{ selectedDraftIds.length }} 件 ready 商品。发布时将按顺序一次打开一件，遇到验证会停止。
+          </div>
+          <div class="space-y-2">
+            <Label for="publish-account">目标闲鱼账号</Label>
+            <select id="publish-account" v-model="selectedAccountName" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
+              <option v-for="account in accounts" :key="account.name" :value="account.name">{{ account.name }}</option>
+            </select>
+            <p v-if="!accounts.length" class="text-sm text-red-500">暂无账号，请先到账号管理添加登录状态。</p>
+          </div>
+        </div>
+
+        <div v-else class="space-y-5 py-2">
+          <div class="flex items-center justify-between rounded-lg bg-slate-50 p-4">
+            <div><p class="font-bold">批次 #{{ activeBatch.id }}</p><p class="text-sm text-slate-500">账号：{{ activeBatch.account_name }}</p></div>
+            <Badge>{{ completedJobCount }} / {{ activeBatch.jobs.length }}</Badge>
+          </div>
+
+          <div v-if="awaitingJob" class="rounded-xl border border-blue-200 bg-blue-50 p-4">
+            <p class="font-bold text-blue-900">等待你在闲鱼窗口确认</p>
+            <p class="mt-1 text-sm text-blue-700">{{ awaitingJob.draft_title }}</p>
+            <ol class="mt-3 list-inside list-decimal space-y-1 text-sm text-blue-800">
+              <li>检查图片、描述、价格和发货设置</li>
+              <li>由你手动点击闲鱼页面底部“发布”</li>
+              <li>看到发布成功后，回到这里点击“确认已发布”</li>
+            </ol>
+          </div>
+
+          <div class="divide-y rounded-lg border">
+            <div v-for="job in activeBatch.jobs" :key="job.id" class="flex items-center gap-3 p-3 text-sm">
+              <img v-if="job.draft_image" :src="job.draft_image" alt="" class="h-10 w-10 rounded object-cover" />
+              <div class="min-w-0 flex-1"><p class="truncate font-medium">{{ job.position }}. {{ job.draft_title }}</p><p v-if="job.error" class="truncate text-xs text-red-500">{{ job.error }}</p></div>
+              <Badge :variant="job.status === 'published' ? 'default' : 'secondary'">{{ publishJobLabels[job.status] }}</Badge>
+            </div>
+          </div>
+
+          <div v-if="activeBatch.status === 'completed'" class="flex items-center gap-2 rounded-lg bg-emerald-50 p-4 text-emerald-700">
+            <CheckCircle2 class="h-5 w-5" />本批次已处理完成
+          </div>
+        </div>
+
+        <DialogFooter class="flex-wrap gap-2">
+          <template v-if="!activeBatch">
+            <Button variant="outline" @click="publishDialogOpen = false">取消</Button>
+            <Button :disabled="publishWorking || !selectedAccountName || !accounts.length" @click="startPublishBatch">
+              <LoaderCircle v-if="publishWorking" class="mr-2 h-4 w-4 animate-spin" />创建发布批次
+            </Button>
+          </template>
+          <template v-else-if="activeBatch.status === 'active'">
+            <Button variant="ghost" :disabled="publishWorking" @click="cancelCurrentBatch">取消整个批次</Button>
+            <Button v-if="awaitingJob" variant="outline" :disabled="publishWorking" @click="skipCurrentJob(awaitingJob)">跳过此商品</Button>
+            <Button v-if="awaitingJob" :disabled="publishWorking" @click="confirmCurrentJob(awaitingJob)">
+              <LoaderCircle v-if="publishWorking" class="mr-2 h-4 w-4 animate-spin" />确认已发布
+            </Button>
+            <Button v-else-if="hasQueuedJobs" :disabled="publishWorking" @click="prepareNextJob">
+              <LoaderCircle v-if="publishWorking" class="mr-2 h-4 w-4 animate-spin" /><Send v-else class="mr-2 h-4 w-4" />打开下一件并预填
+            </Button>
+          </template>
+          <Button v-else @click="publishDialogOpen = false">关闭</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

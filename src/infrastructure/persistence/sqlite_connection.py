@@ -219,6 +219,42 @@ SCHEMA_STATEMENTS = (
     CREATE INDEX IF NOT EXISTS idx_listing_drafts_status_updated
     ON listing_drafts(status, updated_at DESC)
     """,
+    """
+    CREATE TABLE IF NOT EXISTS publish_batches (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_name TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active'
+            CHECK(status IN ('active', 'completed', 'cancelled')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS publish_jobs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        batch_id INTEGER NOT NULL,
+        draft_id INTEGER NOT NULL,
+        position INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued'
+            CHECK(status IN (
+                'queued', 'preparing', 'awaiting_confirmation',
+                'published', 'skipped', 'failed'
+            )),
+        error TEXT,
+        published_url TEXT,
+        published_item_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(batch_id) REFERENCES publish_batches(id) ON DELETE CASCADE,
+        FOREIGN KEY(draft_id) REFERENCES listing_drafts(id),
+        UNIQUE(batch_id, draft_id),
+        UNIQUE(batch_id, position)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_publish_jobs_batch_status_position
+    ON publish_jobs(batch_id, status, position)
+    """,
 )
 
 

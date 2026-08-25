@@ -20,6 +20,7 @@ from src.api.routes import (
     websocket,
     accounts,
     listing_drafts,
+    publish_batches,
 )
 from src.api.dependencies import (
     set_process_service,
@@ -36,6 +37,7 @@ from src.infrastructure.config.settings import settings as app_settings
 from src.api.security import tenant_identity
 from src.services.auth_service import bootstrap_control_storage, list_tenants
 from src.tenancy import ensure_tenant_workspace, tenant_scope
+from src.infrastructure.external.xianyu_publish_browser import publish_browser_manager
 from fastapi import Depends
 
 
@@ -116,6 +118,7 @@ async def lifespan(app: FastAPI):
     # 关闭时
     print("正在关闭应用...")
     scheduler_service.stop()
+    await publish_browser_manager.close_all()
     await process_service.stop_all()
     print("应用已关闭")
 
@@ -142,6 +145,7 @@ app.include_router(accounts.router, dependencies=tenant_dependencies)
 app.include_router(metrics.router, dependencies=tenant_dependencies)
 app.include_router(sellers.router, dependencies=tenant_dependencies)
 app.include_router(listing_drafts.router, dependencies=tenant_dependencies)
+app.include_router(publish_batches.router, dependencies=tenant_dependencies)
 app.include_router(websocket.router)
 
 # 挂载静态文件
