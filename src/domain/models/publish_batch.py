@@ -14,6 +14,18 @@ class PublishBatchStatus(str, Enum):
     CANCELLED = "cancelled"
 
 
+class PublishMode(str, Enum):
+    MANUAL = "manual"
+    AUTOMATIC = "automatic"
+
+
+class PublishAutomationStatus(str, Enum):
+    IDLE = "idle"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    NEEDS_ATTENTION = "needs_attention"
+
+
 class PublishJobStatus(str, Enum):
     QUEUED = "queued"
     PREPARING = "preparing"
@@ -46,6 +58,9 @@ class PublishBatch(BaseModel):
 
     id: int
     account_name: str
+    mode: PublishMode = PublishMode.MANUAL
+    automation_status: PublishAutomationStatus = PublishAutomationStatus.IDLE
+    automation_error: Optional[str] = None
     status: PublishBatchStatus = PublishBatchStatus.ACTIVE
     created_at: datetime
     updated_at: datetime

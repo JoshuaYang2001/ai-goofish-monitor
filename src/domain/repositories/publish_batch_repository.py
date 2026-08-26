@@ -7,7 +7,9 @@ from src.domain.models.publish_batch import PublishBatch, PublishJob
 
 class PublishBatchRepository(ABC):
     @abstractmethod
-    async def create(self, account_name: str, draft_ids: list[int]) -> PublishBatch:
+    async def create(
+        self, account_name: str, draft_ids: list[int], mode: str = "manual"
+    ) -> PublishBatch:
         pass
 
     @abstractmethod
@@ -37,4 +39,10 @@ class PublishBatchRepository(ABC):
 
     @abstractmethod
     async def cancel(self, batch_id: int) -> PublishBatch:
+        pass
+
+    @abstractmethod
+    async def set_automation_status(
+        self, batch_id: int, status: str, error: Optional[str] = None
+    ) -> PublishBatch:
         pass

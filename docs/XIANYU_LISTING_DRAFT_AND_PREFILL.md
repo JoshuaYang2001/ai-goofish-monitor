@@ -11,12 +11,11 @@
 3. 采集标题、描述、价格、图片、来源商品 ID，以及可获取的卖家和店铺信息。
 4. 同时保存不可编辑的 `source_snapshot` 和可编辑的草稿字段。
 5. 编辑草稿并将状态改为 `ready`。
-6. 选择一个或多个 `ready` 草稿及闲鱼账号，创建发布批次。
-7. 应用逐件打开闲鱼发布页，自动预填图片、标题/描述和价格。
-8. 自动化停止在发布页，由用户检查并手动点击最终“发布”。
-9. 回到系统确认发布成功，再处理批次中的下一件商品。
+6. 选择一个或多个 `ready` 草稿及闲鱼账号，创建发布批次，并选择发布方式。
+7. `manual` 模式逐件预填后停留页面，由用户检查、点击发布并回到系统确认。
+8. `automatic` 模式逐件预填并点击发布，确认上一件成功后才继续下一件，不并行。
 
-系统不会自动点击最终发布按钮，也不会绕过登录、验证码、风控或其他平台安全措施。遇到验证、登录失效或页面结构不匹配时会停止并报告错误。
+只有用户明确选择 `automatic` 模式时系统才会点击最终发布按钮。系统不会绕过登录、验证码、风控或其他平台安全措施；遇到验证、登录失效、频率限制或无法确认发布成功时会停止批次、恢复尚未处理的草稿并报告错误。
 
 ## 关键设计
 
@@ -36,9 +35,11 @@
 
 ### 发布批次
 
-批次任务状态包括 `queued`、`preparing`、`awaiting_confirmation`、`published`、`skipped` 和 `failed`。
+批次模式包括 `manual` 与 `automatic`；自动执行状态包括 `idle`、`running`、`completed` 和 `needs_attention`。批次任务状态包括 `queued`、`preparing`、`awaiting_confirmation`、`published`、`skipped` 和 `failed`。
 
 预填成功后任务进入 `awaiting_confirmation`。发布浏览器运行在独立的 Chrome/Chromium 进程中，应用结束自动化连接时不会关闭正在人工审核的窗口。失败、跳过或取消等不需要人工审核的路径仍会清理浏览器和临时资源。
+
+自动模式不会进入人工确认状态，而是预填后点击发布并复用同一发布成功判定。商品严格顺序处理，默认在两件之间等待 5 秒，可通过 `AUTO_PUBLISH_INTERVAL_SECONDS` 调整。任何验证或异常都会终止当前自动批次，不会尝试隐藏浏览器自动化或绕过平台限制。
 
 浏览器会话以“租户 + 批次”隔离。图片下载限制为最多 9 张、单张最多 15 MB，默认仅允许闲鱼/淘宝 CDN 域名，并拒绝内网或本机地址。
 
@@ -68,7 +69,7 @@
 
 发布批次：
 
-- `POST /api/publish-batches`
+- `POST /api/publish-batches`，请求体可传 `mode: "manual" | "automatic"`
 - `GET /api/publish-batches/{batch_id}`
 - `POST /api/publish-batches/{batch_id}/prepare-next`
 - `POST /api/publish-batches/{batch_id}/jobs/{job_id}/confirm`

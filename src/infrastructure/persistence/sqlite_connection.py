@@ -260,6 +260,11 @@ SCHEMA_STATEMENTS = (
     CREATE TABLE IF NOT EXISTS publish_batches (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         account_name TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'manual'
+            CHECK(mode IN ('manual', 'automatic')),
+        automation_status TEXT NOT NULL DEFAULT 'idle'
+            CHECK(automation_status IN ('idle', 'running', 'completed', 'needs_attention')),
+        automation_error TEXT,
         status TEXT NOT NULL DEFAULT 'active'
             CHECK(status IN ('active', 'completed', 'cancelled')),
         created_at TEXT NOT NULL,

@@ -18,8 +18,10 @@ class SqlitePublishBatchRepository(PublishBatchRepository):
     def __init__(self, db_path: str | None = None):
         self.db_path = db_path
 
-    async def create(self, account_name: str, draft_ids: list[int]) -> PublishBatch:
-        return await asyncio.to_thread(self._create_sync, account_name, draft_ids)
+    async def create(
+        self, account_name: str, draft_ids: list[int], mode: str = "manual"
+    ) -> PublishBatch:
+        return await asyncio.to_thread(self._create_sync, account_name, draft_ids, mode)
 
     async def find_by_id(self, batch_id: int) -> Optional[PublishBatch]:
         return await asyncio.to_thread(self._find_by_id_sync, batch_id)
@@ -53,10 +55,19 @@ class SqlitePublishBatchRepository(PublishBatchRepository):
     async def cancel(self, batch_id: int) -> PublishBatch:
         return await asyncio.to_thread(self._cancel_sync, batch_id)
 
+    async def set_automation_status(
+        self, batch_id: int, status: str, error: Optional[str] = None
+    ) -> PublishBatch:
+        return await asyncio.to_thread(
+            self._set_automation_status_sync, batch_id, status, error
+        )
+
     def _prepare(self) -> None:
         bootstrap_sqlite_storage(self.db_path, legacy_config_file=None)
 
-    def _create_sync(self, account_name: str, draft_ids: list[int]) -> PublishBatch:
+    def _create_sync(
+        self, account_name: str, draft_ids: list[int], mode: str
+    ) -> PublishBatch:
         self._prepare()
         unique_ids = list(dict.fromkeys(draft_ids))
         if not unique_ids:
@@ -65,6 +76,18 @@ class SqlitePublishBatchRepository(PublishBatchRepository):
         now = datetime.now(timezone.utc).isoformat()
         with sqlite_connection(self.db_path) as conn:
             conn.execute("BEGIN IMMEDIATE")
+            active_batch = conn.execute(
+                """
+                SELECT id FROM publish_batches
+                WHERE account_name=? AND status='active'
+                ORDER BY id DESC LIMIT 1
+                """,
+                (account_name,),
+            ).fetchone()
+            if active_batch is not None:
+                raise ValueError(
+                    f"该账号已有进行中的发布批次 #{int(active_batch['id'])}"
+                )
             rows = conn.execute(
                 f"SELECT id, status FROM listing_drafts WHERE id IN ({placeholders})",
                 tuple(unique_ids),
@@ -81,10 +104,11 @@ class SqlitePublishBatchRepository(PublishBatchRepository):
 
             cursor = conn.execute(
                 """
-                INSERT INTO publish_batches(account_name, status, created_at, updated_at)
-                VALUES (?, 'active', ?, ?)
+                INSERT INTO publish_batches(
+                    account_name, mode, automation_status, status, created_at, updated_at
+                ) VALUES (?, ?, 'idle', 'active', ?, ?)
                 """,
-                (account_name, now, now),
+                (account_name, mode, now, now),
             )
             batch_id = int(cursor.lastrowid)
             for position, draft_id in enumerate(unique_ids, start=1):
@@ -241,6 +265,28 @@ class SqlitePublishBatchRepository(PublishBatchRepository):
         result = self._find_by_id_sync(batch_id)
         if result is None:
             raise RuntimeError("发布批次取消失败")
+        return result
+
+    def _set_automation_status_sync(
+        self, batch_id: int, status: str, error: Optional[str]
+    ) -> PublishBatch:
+        self._prepare()
+        now = datetime.now(timezone.utc).isoformat()
+        with sqlite_connection(self.db_path) as conn:
+            cursor = conn.execute(
+                """
+                UPDATE publish_batches
+                SET automation_status=?, automation_error=?, updated_at=?
+                WHERE id=?
+                """,
+                (status, error, now, batch_id),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError("发布批次不存在")
+            conn.commit()
+        result = self._find_by_id_sync(batch_id)
+        if result is None:
+            raise RuntimeError("发布批次更新失败")
         return result
 
 

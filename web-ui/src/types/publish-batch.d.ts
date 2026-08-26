@@ -1,4 +1,6 @@
 export type PublishBatchStatus = 'active' | 'completed' | 'cancelled'
+export type PublishMode = 'manual' | 'automatic'
+export type PublishAutomationStatus = 'idle' | 'running' | 'completed' | 'needs_attention'
 export type PublishJobStatus = 'queued' | 'preparing' | 'awaiting_confirmation' | 'published' | 'skipped' | 'failed'
 
 export interface PublishJob {
@@ -20,6 +22,9 @@ export interface PublishJob {
 export interface PublishBatch {
   id: number
   account_name: string
+  mode: PublishMode
+  automation_status: PublishAutomationStatus
+  automation_error: string | null
   status: PublishBatchStatus
   created_at: string
   updated_at: string

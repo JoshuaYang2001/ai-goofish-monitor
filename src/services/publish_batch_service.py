@@ -1,10 +1,14 @@
 """人工确认批量发布编排服务。"""
 from __future__ import annotations
 
+import asyncio
+import os
+
 from src.domain.models.publish_batch import PublishBatch
 from src.domain.repositories.listing_draft_repository import ListingDraftRepository
 from src.domain.repositories.publish_batch_repository import PublishBatchRepository
 from src.infrastructure.external.xianyu_publish_browser import (
+    PublishAutomationAttentionError,
     PublishConfirmationError,
     PublishPreparationError,
     XianyuPublishBrowserManager,
@@ -28,10 +32,12 @@ class PublishBatchService:
         self.browser_manager = browser_manager
 
     async def create_batch(
-        self, account_name: str, draft_ids: list[int]
+        self, account_name: str, draft_ids: list[int], mode: str = "manual"
     ) -> PublishBatch:
+        if mode not in {"manual", "automatic"}:
+            raise ValueError("无效的发布模式")
         _resolve_account_state_path(account_name)
-        return await self.repository.create(account_name, draft_ids)
+        return await self.repository.create(account_name, draft_ids, mode)
 
     async def get_batch(self, batch_id: int) -> PublishBatch:
         batch = await self.repository.find_by_id(batch_id)
@@ -51,29 +57,117 @@ class PublishBatchService:
         ):
             return batch
 
-        await self.repository.set_job_status(job.id, "preparing")
-        draft = await self.draft_repository.find_by_id(job.draft_id)
-        if draft is None:
-            await self.repository.set_job_status(
-                job.id, "failed", error="商品草稿不存在", draft_status="failed"
-            )
-            raise PublishPreparationError("商品草稿不存在")
         try:
-            await self.browser_manager.prepare(
-                batch_id=batch_id,
-                job_id=job.id,
-                account_name=batch.account_name,
-                draft=draft,
-            )
+            await self._prepare_job(batch, job.id, job.draft_id, manual_review=True)
         except Exception as exc:
-            error = str(exc)
             await self.repository.set_job_status(
-                job.id, "failed", error=error, draft_status="failed"
+                job.id, "failed", error=str(exc), draft_status="failed"
             )
             await self.browser_manager.close(batch_id)
             raise
         await self.repository.set_job_status(job.id, "awaiting_confirmation")
         return await self.get_batch(batch_id)
+
+    async def run_automatic(self, batch_id: int) -> PublishBatch:
+        batch = await self.get_batch(batch_id)
+        if batch.mode != "automatic":
+            raise ValueError("只有自动发布批次可以直接执行")
+        if batch.status != "active":
+            return batch
+        await self.repository.set_automation_status(batch_id, "running")
+        current_job_id: int | None = None
+        try:
+            while True:
+                batch = await self.get_batch(batch_id)
+                if batch.status != "active":
+                    if batch.status == "completed":
+                        await self.repository.set_automation_status(
+                            batch_id, "completed"
+                        )
+                    await self.browser_manager.close(batch_id)
+                    return await self.get_batch(batch_id)
+                job = await self.repository.find_next_actionable_job(batch_id)
+                if job is None:
+                    await self.repository.set_automation_status(batch_id, "completed")
+                    await self.browser_manager.close(batch_id)
+                    return await self.get_batch(batch_id)
+                current_job_id = job.id
+                await self._prepare_job(
+                    batch, job.id, job.draft_id, manual_review=False
+                )
+                if (await self.get_batch(batch_id)).status != "active":
+                    await self.browser_manager.close(batch_id)
+                    return await self.get_batch(batch_id)
+                published_url, published_item_id = await self.browser_manager.auto_publish(
+                    batch_id, job.id
+                )
+                await self.repository.set_job_status(
+                    job.id,
+                    "published",
+                    published_url=published_url,
+                    published_item_id=published_item_id,
+                    draft_status="published",
+                )
+                current_job_id = None
+                delay = self._automatic_interval_seconds()
+                if delay:
+                    await asyncio.sleep(delay)
+        except (PublishPreparationError, PublishAutomationAttentionError) as exc:
+            error = str(exc)
+            if current_job_id is not None:
+                await self.repository.set_job_status(
+                    current_job_id, "failed", error=error, draft_status="ready"
+                )
+            await self.repository.cancel(batch_id)
+            await self.repository.set_automation_status(
+                batch_id, "needs_attention", error
+            )
+            await self.browser_manager.close(batch_id)
+            return await self.get_batch(batch_id)
+        except Exception as exc:
+            error = f"自动发布异常：{exc}"
+            if current_job_id is not None:
+                await self.repository.set_job_status(
+                    current_job_id, "failed", error=error, draft_status="ready"
+                )
+            await self.repository.cancel(batch_id)
+            await self.repository.set_automation_status(
+                batch_id, "needs_attention", error
+            )
+            await self.browser_manager.close(batch_id)
+            return await self.get_batch(batch_id)
+
+    async def _prepare_job(
+        self,
+        batch: PublishBatch,
+        job_id: int,
+        draft_id: int,
+        *,
+        manual_review: bool,
+    ) -> None:
+        await self.repository.set_job_status(job_id, "preparing")
+        draft = await self.draft_repository.find_by_id(draft_id)
+        if draft is None:
+            raise PublishPreparationError("商品草稿不存在")
+        try:
+            await self.browser_manager.prepare(
+                batch_id=batch.id,
+                job_id=job_id,
+                account_name=batch.account_name,
+                draft=draft,
+                manual_review=manual_review,
+            )
+        except PublishPreparationError:
+            raise
+        except Exception as exc:
+            raise PublishPreparationError(str(exc)) from exc
+
+    @staticmethod
+    def _automatic_interval_seconds() -> int:
+        try:
+            return max(0, int(os.getenv("AUTO_PUBLISH_INTERVAL_SECONDS", "5")))
+        except ValueError:
+            return 5
 
     async def confirm_published(self, batch_id: int, job_id: int) -> PublishBatch:
         batch = await self.get_batch(batch_id)
@@ -121,6 +215,7 @@ class PublishBatchService:
 __all__ = [
     "PublishBatchNotFoundError",
     "PublishBatchService",
+    "PublishAutomationAttentionError",
     "PublishConfirmationError",
     "PublishPreparationError",
 ]

@@ -1,4 +1,4 @@
-"""闲鱼发布页自动预填；永远不会点击最终发布按钮。"""
+"""闲鱼发布页预填，以及用户明确选择后的顺序自动发布。"""
 from __future__ import annotations
 
 import hashlib
@@ -49,6 +49,10 @@ class PublishConfirmationError(RuntimeError):
     pass
 
 
+class PublishAutomationAttentionError(RuntimeError):
+    """自动发布遇到登录、验证或无法安全确认的页面状态。"""
+
+
 @dataclass
 class PublishBrowserSession:
     playwright: Playwright
@@ -86,6 +90,7 @@ class XianyuPublishBrowserManager:
         job_id: int,
         account_name: str,
         draft: ListingDraft,
+        manual_review: bool = True,
     ) -> None:
         image_paths = await _download_draft_images(batch_id, draft)
         session = await self._get_or_create_session(batch_id, account_name)
@@ -124,12 +129,74 @@ class XianyuPublishBrowserManager:
                 if written_price != expected_price:
                     raise PublishPreparationError("商品价格未能写入发布页")
             session.job_id = job_id
-            session.manual_review = True
+            session.manual_review = manual_review
             await page.bring_to_front()
         except PublishPreparationError:
             raise
         except Exception as exc:
             raise PublishPreparationError(f"发布页预填失败：{exc}") from exc
+
+    async def auto_publish(
+        self, batch_id: int, job_id: int
+    ) -> tuple[str | None, str | None]:
+        session = self._sessions.get(self._session_key(batch_id))
+        if not session or session.job_id != job_id or session.page.is_closed():
+            raise PublishAutomationAttentionError("自动发布窗口已关闭")
+        page = session.page
+        if _is_login_url(page.url):
+            raise PublishAutomationAttentionError("闲鱼登录状态已失效")
+
+        publish_button = page.get_by_role(
+            "button", name=re.compile(r"^发布(?:商品)?$")
+        ).last
+        try:
+            await publish_button.wait_for(state="visible", timeout=15000)
+            if await publish_button.is_disabled():
+                raise PublishAutomationAttentionError(
+                    "发布按钮不可用，请检查草稿必填项"
+                )
+            await publish_button.click()
+            await page.wait_for_timeout(1000)
+
+            confirm_button = page.get_by_role(
+                "button", name=re.compile(r"^确认发布$")
+            ).last
+            if await confirm_button.count() and await confirm_button.is_visible():
+                await confirm_button.click()
+        except PublishAutomationAttentionError:
+            raise
+        except Exception as exc:
+            raise PublishAutomationAttentionError(
+                f"无法安全点击闲鱼发布按钮：{exc}"
+            ) from exc
+
+        for _ in range(60):
+            if page.is_closed():
+                raise PublishAutomationAttentionError("发布窗口已关闭")
+            if _is_login_url(page.url):
+                raise PublishAutomationAttentionError("闲鱼要求重新登录")
+            body_text = await page.locator("body").inner_text(timeout=10000)
+            if any(
+                marker in body_text
+                for marker in (
+                    "安全验证",
+                    "请完成验证",
+                    "验证码",
+                    "滑块验证",
+                    "账号存在风险",
+                    "操作过于频繁",
+                )
+            ):
+                raise PublishAutomationAttentionError(
+                    "闲鱼要求人工验证，自动发布已停止"
+                )
+            try:
+                return await self.verify_human_published(batch_id, job_id)
+            except PublishConfirmationError:
+                await sleep(1)
+        raise PublishAutomationAttentionError(
+            "未在限定时间内检测到发布成功，自动发布已停止"
+        )
 
     async def verify_human_published(
         self, batch_id: int, job_id: int
@@ -229,7 +296,6 @@ class XianyuPublishBrowserManager:
             ):
                 context_options.update(_build_context_overrides(snapshot))
             launch_args = [
-                "--disable-blink-features=AutomationControlled",
                 "--disable-dev-shm-usage",
                 "--no-sandbox",
                 "--no-first-run",
