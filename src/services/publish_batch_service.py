@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 
+from src.domain.models.listing_draft import ListingDraft
 from src.domain.models.publish_batch import PublishBatch
 from src.domain.repositories.listing_draft_repository import ListingDraftRepository
 from src.domain.repositories.publish_batch_repository import PublishBatchRepository
@@ -91,27 +92,67 @@ class PublishBatchService:
                     await self.repository.set_automation_status(batch_id, "completed")
                     await self.browser_manager.close(batch_id)
                     return await self.get_batch(batch_id)
-                current_job_id = job.id
-                await self._prepare_job(
-                    batch, job.id, job.draft_id, manual_review=False
+                jobs = [
+                    candidate
+                    for candidate in batch.jobs
+                    if candidate.status in {"queued", "preparing"}
+                ][: self._automatic_prepare_concurrency()]
+                for candidate in jobs:
+                    await self.repository.set_job_status(candidate.id, "preparing")
+                drafts = [
+                    await self.draft_repository.find_by_id(candidate.draft_id)
+                    for candidate in jobs
+                ]
+                prepare_results = await asyncio.gather(
+                    *(
+                        self._prepare_loaded_draft(
+                            batch,
+                            candidate.id,
+                            draft,
+                            manual_review=False,
+                        )
+                        for candidate, draft in zip(jobs, drafts)
+                    ),
+                    return_exceptions=True,
                 )
+                preparation_failures = [
+                    (candidate, result)
+                    for candidate, result in zip(jobs, prepare_results)
+                    if isinstance(result, BaseException)
+                ]
+                if preparation_failures:
+                    for failed_job, failure in preparation_failures:
+                        await self.repository.set_job_status(
+                            failed_job.id,
+                            "failed",
+                            error=str(failure),
+                            draft_status="ready",
+                        )
+                    raise PublishPreparationError(str(preparation_failures[0][1]))
                 if (await self.get_batch(batch_id)).status != "active":
                     await self.browser_manager.close(batch_id)
                     return await self.get_batch(batch_id)
-                published_url, published_item_id = await self.browser_manager.auto_publish(
-                    batch_id, job.id
-                )
-                await self.repository.set_job_status(
-                    job.id,
-                    "published",
-                    published_url=published_url,
-                    published_item_id=published_item_id,
-                    draft_status="published",
-                )
-                current_job_id = None
-                delay = self._automatic_interval_seconds()
-                if delay:
-                    await asyncio.sleep(delay)
+                for prepared_job in jobs:
+                    current_job_id = prepared_job.id
+                    if (await self.get_batch(batch_id)).status != "active":
+                        await self.browser_manager.close(batch_id)
+                        return await self.get_batch(batch_id)
+                    published_url, published_item_id = (
+                        await self.browser_manager.auto_publish(
+                            batch_id, prepared_job.id
+                        )
+                    )
+                    await self.repository.set_job_status(
+                        prepared_job.id,
+                        "published",
+                        published_url=published_url,
+                        published_item_id=published_item_id,
+                        draft_status="published",
+                    )
+                    current_job_id = None
+                    delay = self._automatic_interval_seconds()
+                    if delay:
+                        await asyncio.sleep(delay)
         except (PublishPreparationError, PublishAutomationAttentionError) as exc:
             error = str(exc)
             if current_job_id is not None:
@@ -147,6 +188,18 @@ class PublishBatchService:
     ) -> None:
         await self.repository.set_job_status(job_id, "preparing")
         draft = await self.draft_repository.find_by_id(draft_id)
+        await self._prepare_loaded_draft(
+            batch, job_id, draft, manual_review=manual_review
+        )
+
+    async def _prepare_loaded_draft(
+        self,
+        batch: PublishBatch,
+        job_id: int,
+        draft: ListingDraft | None,
+        *,
+        manual_review: bool,
+    ) -> None:
         if draft is None:
             raise PublishPreparationError("商品草稿不存在")
         try:
@@ -168,6 +221,14 @@ class PublishBatchService:
             return max(0, int(os.getenv("AUTO_PUBLISH_INTERVAL_SECONDS", "5")))
         except ValueError:
             return 5
+
+    @staticmethod
+    def _automatic_prepare_concurrency() -> int:
+        try:
+            configured = int(os.getenv("AUTO_PUBLISH_PREPARE_CONCURRENCY", "2"))
+        except ValueError:
+            configured = 2
+        return min(3, max(1, configured))
 
     async def confirm_published(self, batch_id: int, job_id: int) -> PublishBatch:
         batch = await self.get_batch(batch_id)

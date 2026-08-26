@@ -21,13 +21,19 @@ class FakeBrowserManager:
         self.current_jobs = set()
         self.auto_published = []
         self.fail_auto_at = None
+        self.prepare_active = 0
+        self.max_prepare_active = 0
 
     def has_active_job(self, batch_id, job_id):
         return (batch_id, job_id) in self.current_jobs
 
     async def prepare(self, *, batch_id, job_id, account_name, draft, manual_review=True):
+        self.prepare_active += 1
+        self.max_prepare_active = max(self.max_prepare_active, self.prepare_active)
         self.prepared.append((batch_id, job_id, account_name, draft.id, manual_review))
         self.current_jobs.add((batch_id, job_id))
+        await asyncio.sleep(0)
+        self.prepare_active -= 1
 
     async def auto_publish(self, batch_id, job_id):
         self.auto_published.append((batch_id, job_id))
@@ -121,6 +127,7 @@ def test_automatic_publish_runs_sequentially_without_manual_confirmation(tmp_pat
     assert completed.automation_status == "completed"
     assert [job.status for job in completed.jobs] == ["published", "published"]
     assert [entry[-1] for entry in browser.prepared] == [False, False]
+    assert browser.max_prepare_active == 2
     assert [job_id for _, job_id in browser.auto_published] == [
         completed.jobs[0].id,
         completed.jobs[1].id,

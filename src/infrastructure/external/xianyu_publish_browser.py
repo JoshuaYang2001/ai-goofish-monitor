@@ -10,10 +10,10 @@ import shutil
 import socket
 import subprocess
 import uuid
-from asyncio import sleep
+from asyncio import Lock, sleep
 from contextlib import suppress
 from decimal import Decimal, InvalidOperation
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -63,11 +63,13 @@ class PublishBrowserSession:
     profile_dir: Path
     job_id: int | None = None
     manual_review: bool = False
+    job_pages: dict[int, Page] = field(default_factory=dict)
 
 
 class XianyuPublishBrowserManager:
     def __init__(self):
         self._sessions: dict[tuple[str, int], PublishBrowserSession] = {}
+        self._session_locks: dict[tuple[str, int], Lock] = {}
 
     @staticmethod
     def _session_key(batch_id: int) -> tuple[str, int]:
@@ -94,7 +96,7 @@ class XianyuPublishBrowserManager:
     ) -> None:
         image_paths = await _download_draft_images(batch_id, draft)
         session = await self._get_or_create_session(batch_id, account_name)
-        page = session.page
+        page = session.page if manual_review else await session.context.new_page()
         try:
             await page.goto(PUBLISH_URL, wait_until="domcontentloaded", timeout=60000)
             await page.wait_for_timeout(2500)
@@ -130,6 +132,8 @@ class XianyuPublishBrowserManager:
                     raise PublishPreparationError("商品价格未能写入发布页")
             session.job_id = job_id
             session.manual_review = manual_review
+            if not manual_review:
+                session.job_pages[job_id] = page
             await page.bring_to_front()
         except PublishPreparationError:
             raise
@@ -140,9 +144,9 @@ class XianyuPublishBrowserManager:
         self, batch_id: int, job_id: int
     ) -> tuple[str | None, str | None]:
         session = self._sessions.get(self._session_key(batch_id))
-        if not session or session.job_id != job_id or session.page.is_closed():
+        page = session.job_pages.get(job_id) if session else None
+        if not session or not page or page.is_closed():
             raise PublishAutomationAttentionError("自动发布窗口已关闭")
-        page = session.page
         if _is_login_url(page.url):
             raise PublishAutomationAttentionError("闲鱼登录状态已失效")
 
@@ -191,7 +195,7 @@ class XianyuPublishBrowserManager:
                     "闲鱼要求人工验证，自动发布已停止"
                 )
             try:
-                return await self.verify_human_published(batch_id, job_id)
+                return await self._verify_published_page(page)
             except PublishConfirmationError:
                 await sleep(1)
         raise PublishAutomationAttentionError(
@@ -204,7 +208,11 @@ class XianyuPublishBrowserManager:
         session = self._sessions.get(self._session_key(batch_id))
         if not session or session.job_id != job_id or session.page.is_closed():
             raise PublishConfirmationError("发布窗口已关闭，请重新打开并完成发布")
-        page = session.page
+        return await self._verify_published_page(session.page)
+
+    async def _verify_published_page(
+        self, page: Page
+    ) -> tuple[str | None, str | None]:
         current_url = page.url
         body_text = await page.locator("body").inner_text(timeout=10000)
         parsed = urlparse(current_url)
@@ -223,7 +231,9 @@ class XianyuPublishBrowserManager:
             session.job_id = None
 
     async def close(self, batch_id: int) -> None:
-        session = self._sessions.pop(self._session_key(batch_id), None)
+        session_key = self._session_key(batch_id)
+        session = self._sessions.pop(session_key, None)
+        self._session_locks.pop(session_key, None)
         if not session:
             return
         with suppress(Exception):
@@ -237,7 +247,9 @@ class XianyuPublishBrowserManager:
 
     async def detach(self, batch_id: int) -> None:
         """停止自动化控制，但保留已交给用户人工审核的浏览器窗口。"""
-        session = self._sessions.pop(self._session_key(batch_id), None)
+        session_key = self._session_key(batch_id)
+        session = self._sessions.pop(session_key, None)
+        self._session_locks.pop(session_key, None)
         if session:
             with suppress(Exception):
                 await session.playwright.stop()
@@ -257,6 +269,18 @@ class XianyuPublishBrowserManager:
         self, batch_id: int, account_name: str
     ) -> PublishBrowserSession:
         session_key = self._session_key(batch_id)
+        lock = self._session_locks.setdefault(session_key, Lock())
+        async with lock:
+            return await self._get_or_create_session_locked(
+                batch_id, account_name, session_key
+            )
+
+    async def _get_or_create_session_locked(
+        self,
+        batch_id: int,
+        account_name: str,
+        session_key: tuple[str, int],
+    ) -> PublishBrowserSession:
         existing = self._sessions.get(session_key)
         if (
             existing

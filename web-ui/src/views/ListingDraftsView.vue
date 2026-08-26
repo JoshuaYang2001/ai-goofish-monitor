@@ -129,7 +129,7 @@ async function pollAutomaticBatch(batchId: number) {
     window.localStorage.removeItem(ACTIVE_BATCH_STORAGE_KEY)
     await loadDrafts()
     if (activeBatch.value.automation_status === 'completed') {
-      toast({ title: '顺序自动发布完成', description: `已发布 ${completedJobCount.value} 件商品` })
+      toast({ title: '自动发布完成', description: `已发布 ${completedJobCount.value} 件商品` })
     } else {
       toast({ title: '自动发布已停止', description: activeBatch.value.automation_error || '请检查任务结果后重试', variant: 'destructive' })
     }
@@ -246,7 +246,7 @@ async function startPublishBatch() {
     selectedDraftIds.value = []
     await loadDrafts()
     if (activeBatch.value.mode === 'automatic') {
-      toast({ title: '顺序自动发布已启动', description: '系统会逐件发布；遇到登录或验证会立即停止' })
+      toast({ title: '自动发布已启动', description: '系统会并行预填、逐件提交；遇到登录或验证会立即停止' })
       scheduleAutoPublishPoll(activeBatch.value.id)
     } else {
       toast({ title: '人工发布批次已创建', description: '点击“打开下一件”后会启动闲鱼发布窗口' })
@@ -550,12 +550,12 @@ onUnmounted(() => {
           <div class="space-y-2">
             <Label for="publish-mode">发布方式</Label>
             <select id="publish-mode" v-model="selectedPublishMode" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
-              <option value="automatic">顺序自动发布</option>
+              <option value="automatic">并行预填、顺序自动发布</option>
               <option value="manual">预填后由我手动确认</option>
             </select>
             <p class="text-sm text-slate-500">
               {{ selectedPublishMode === 'automatic'
-                ? '系统会填写并点击发布，确认上一件成功后再处理下一件，不会并行。'
+                ? '系统可同时预填少量页面，但最终发布严格排队，确认上一件成功后才提交下一件。'
                 : '系统只预填内容并保留闲鱼页面，由你检查并点击最终发布。' }}
             </p>
           </div>
@@ -563,13 +563,13 @@ onUnmounted(() => {
 
         <div v-else class="space-y-5 py-2">
           <div class="flex items-center justify-between rounded-lg bg-slate-50 p-4">
-            <div><p class="font-bold">批次 #{{ activeBatch.id }}</p><p class="text-sm text-slate-500">账号：{{ activeBatch.account_name }} · {{ activeBatch.mode === 'automatic' ? '顺序自动发布' : '人工确认' }}</p></div>
+            <div><p class="font-bold">批次 #{{ activeBatch.id }}</p><p class="text-sm text-slate-500">账号：{{ activeBatch.account_name }} · {{ activeBatch.mode === 'automatic' ? '并行预填 / 顺序提交' : '人工确认' }}</p></div>
             <Badge>{{ completedJobCount }} / {{ activeBatch.jobs.length }}</Badge>
           </div>
 
           <div v-if="activeBatch.mode === 'automatic' && activeBatch.automation_status === 'running'" class="rounded-xl border border-blue-200 bg-blue-50 p-4 text-blue-800">
-            <p class="font-bold">正在顺序自动发布</p>
-            <p class="mt-1 text-sm">系统只会同时处理一件商品，并在确认发布成功后继续下一件。</p>
+            <p class="font-bold">正在并行预填、顺序发布</p>
+            <p class="mt-1 text-sm">可以同时准备少量页面，但最终提交始终一次一件，并在确认成功后继续。</p>
           </div>
 
           <div v-if="activeBatch.mode === 'automatic' && activeBatch.automation_error" class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-800">
@@ -604,7 +604,7 @@ onUnmounted(() => {
           <template v-if="!activeBatch">
             <Button variant="outline" @click="publishDialogOpen = false">取消</Button>
             <Button :disabled="publishWorking || !selectedAccountName || !accounts.length" @click="startPublishBatch">
-              <LoaderCircle v-if="publishWorking" class="mr-2 h-4 w-4 animate-spin" />{{ selectedPublishMode === 'automatic' ? '开始顺序自动发布' : '创建人工发布批次' }}
+              <LoaderCircle v-if="publishWorking" class="mr-2 h-4 w-4 animate-spin" />{{ selectedPublishMode === 'automatic' ? '开始自动发布' : '创建人工发布批次' }}
             </Button>
           </template>
           <template v-else-if="activeBatch.mode === 'automatic' && activeBatch.status === 'active'">

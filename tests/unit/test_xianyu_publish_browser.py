@@ -132,6 +132,7 @@ def test_auto_publish_clicks_once_and_verifies_success(tmp_path):
         profile_dir=tmp_path,
         job_id=20,
         manual_review=False,
+        job_pages={20: page},
     )
 
     published_url, item_id = asyncio.run(manager.auto_publish(2, 20))
