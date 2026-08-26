@@ -8,12 +8,14 @@ from src.services.notification_service import NotificationService, build_notific
 from src.services.process_service import ProcessService
 from src.services.scheduler_service import SchedulerService
 from src.infrastructure.persistence.sqlite_task_repository import SqliteTaskRepository
-from src.infrastructure.external.xianyu_listing_collector import XianyuListingCollector
+from src.infrastructure.external.xianyu_listing_collector import XianyuListingCollector, XianyuShopCollector
 from src.infrastructure.persistence.sqlite_listing_draft_repository import SqliteListingDraftRepository
 from src.services.listing_draft_service import ListingDraftService
 from src.infrastructure.external.xianyu_publish_browser import publish_browser_manager
 from src.infrastructure.persistence.sqlite_publish_batch_repository import SqlitePublishBatchRepository
 from src.services.publish_batch_service import PublishBatchService
+from src.infrastructure.persistence.sqlite_shop_import_repository import SqliteShopImportRepository
+from src.services.shop_import_service import ShopImportService
 
 
 # 全局 ProcessService 实例（将在 app.py 中设置）
@@ -49,6 +51,15 @@ def get_listing_draft_service() -> ListingDraftService:
     return ListingDraftService(
         SqliteListingDraftRepository(),
         XianyuListingCollector(),
+    )
+
+
+def get_shop_import_service() -> ShopImportService:
+    listing_service = get_listing_draft_service()
+    return ShopImportService(
+        SqliteShopImportRepository(),
+        XianyuShopCollector(),
+        listing_service,
     )
 
 

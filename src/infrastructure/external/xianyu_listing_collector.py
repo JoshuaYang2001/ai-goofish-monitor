@@ -5,7 +5,8 @@ import re
 from urllib.parse import parse_qs, urlparse
 
 from src.domain.models.listing_draft import SourceListing
-from src.scraper import scrape_item_by_id
+from src.domain.models.shop_import import ShopCatalog, ShopCatalogItem
+from src.scraper import scrape_item_by_id, scrape_shop_catalog
 
 
 ALLOWED_HOSTS = {
@@ -35,6 +36,18 @@ def extract_xianyu_item_id(url: str) -> str:
     return item_id
 
 
+def extract_xianyu_seller_id(url: str) -> str:
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in {"http", "https"} or parsed.hostname not in ALLOWED_HOSTS:
+        raise InvalidXianyuUrlError("请输入有效的闲鱼店铺链接")
+    query = parse_qs(parsed.query)
+    candidates = query.get("userId", []) + query.get("sellerId", [])
+    seller_id = str(candidates[0]).strip() if candidates else ""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,128}", seller_id):
+        raise InvalidXianyuUrlError("链接中未找到有效的闲鱼卖家 ID")
+    return seller_id
+
+
 class XianyuListingCollector:
     async def collect(self, url: str) -> SourceListing:
         item_id = extract_xianyu_item_id(url)
@@ -50,11 +63,39 @@ class XianyuListingCollector:
             source_seller_id=seller_id,
             source_seller_name=_optional_text(result.get("卖家昵称")),
             source_shop_url=_optional_text(result.get("卖家主页")),
+            source_shop_name=_optional_text(result.get("卖家昵称")),
             title=str(result.get("商品标题") or ""),
             description=str(result.get("商品描述") or ""),
             price=_normalize_price(result.get("当前售价")),
             images=[str(value) for value in result.get("商品图片列表", []) if value],
             source_snapshot=dict(result),
+        )
+
+
+class XianyuShopCollector:
+    async def collect(self, url: str) -> ShopCatalog:
+        seller_id = extract_xianyu_seller_id(url)
+        result = await scrape_shop_catalog(seller_id)
+        shop_url = str(result.get("source_shop_url") or url)
+        items: list[ShopCatalogItem] = []
+        seen: set[str] = set()
+        for raw in result.get("items", []):
+            item_id = str(raw.get("商品ID") or "").strip()
+            if not item_id.isdigit() or item_id in seen:
+                continue
+            seen.add(item_id)
+            items.append(
+                ShopCatalogItem(
+                    source_item_id=item_id,
+                    source_url=f"https://www.goofish.com/item?id={item_id}",
+                    source_snapshot=dict(raw),
+                )
+            )
+        return ShopCatalog(
+            source_shop_url=shop_url,
+            source_seller_id=seller_id,
+            source_shop_name=_optional_text(result.get("source_shop_name")),
+            items=items,
         )
 
 

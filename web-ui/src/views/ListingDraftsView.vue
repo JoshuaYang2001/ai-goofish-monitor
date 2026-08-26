@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { Box, CheckCircle2, ExternalLink, ImagePlus, LoaderCircle, Pencil, Plus, RotateCw, Send } from 'lucide-vue-next'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { Box, CheckCircle2, ExternalLink, ImagePlus, LoaderCircle, Pencil, Plus, RotateCw, Send, Store } from 'lucide-vue-next'
 import { getListingDrafts, importListing, updateListingDraft } from '@/api/listing-drafts'
 import { listAccounts, type AccountItem } from '@/api/accounts'
 import { cancelPublishBatch, confirmPublishJob, createPublishBatch, getPublishBatch, prepareNextPublishJob, skipPublishJob } from '@/api/publish-batches'
 import type { ListingDraft, ListingDraftStatus, ListingDraftUpdate } from '@/types/listing-draft'
 import type { PublishBatch, PublishJob, PublishJobStatus } from '@/types/publish-batch'
+import { createShopImport, getShopImport } from '@/api/shop-imports'
+import type { ShopImportBatch } from '@/types/shop-import'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -22,6 +24,11 @@ const loading = ref(false)
 const importing = ref(false)
 const saving = ref(false)
 const importUrl = ref('')
+const shopUrl = ref('')
+const shopImport = ref<ShopImportBatch | null>(null)
+const shopImporting = ref(false)
+let shopPollTimer: number | null = null
+const LATEST_SHOP_IMPORT_STORAGE_KEY = 'latestShopImportId'
 const activeStatus = ref<ListingDraftStatus | 'all'>('all')
 const dialogOpen = ref(false)
 const selectedId = ref<number | null>(null)
@@ -59,6 +66,8 @@ const publishJobLabels: Record<PublishJobStatus, string> = {
   queued: '等待预填', preparing: '正在预填', awaiting_confirmation: '等待人工发布',
   published: '已发布', skipped: '已跳过', failed: '失败',
 }
+
+const shopItemStatusLabels = { imported: '已新增', skipped: '已存在', failed: '失败' } as const
 
 function countStatus(status: ListingDraftStatus | 'all') {
   return status === 'all' ? drafts.value.length : drafts.value.filter((item) => item.status === status).length
@@ -110,6 +119,63 @@ async function handleImport() {
   } finally {
     importing.value = false
   }
+}
+
+function stopShopPolling() {
+  if (shopPollTimer !== null) window.clearTimeout(shopPollTimer)
+  shopPollTimer = null
+}
+
+async function pollShopImport(batchId: string) {
+  stopShopPolling()
+  try {
+    shopImport.value = await getShopImport(batchId)
+    if (['pending', 'running'].includes(shopImport.value.status)) {
+      shopPollTimer = window.setTimeout(() => pollShopImport(batchId), 1000)
+      return
+    }
+    shopImporting.value = false
+    await loadDrafts()
+    if (shopImport.value.status === 'completed') {
+      toast({ title: '店铺导入完成', description: `新增 ${shopImport.value.imported}，已存在 ${shopImport.value.skipped}，失败 ${shopImport.value.failed}` })
+    } else {
+      toast({ title: '店铺导入已停止', description: shopImport.value.error || '请处理登录或验证后重新同步', variant: 'destructive' })
+    }
+  } catch (error) {
+    shopImporting.value = false
+    toast({ title: '进度读取失败', description: error instanceof Error ? error.message : '请稍后重试', variant: 'destructive' })
+  }
+}
+
+async function handleShopImport() {
+  if (!shopUrl.value.trim()) return
+  shopImporting.value = true
+  try {
+    shopImport.value = await createShopImport(shopUrl.value.trim())
+    window.localStorage.setItem(LATEST_SHOP_IMPORT_STORAGE_KEY, shopImport.value.id)
+    shopUrl.value = ''
+    await pollShopImport(shopImport.value.id)
+  } catch (error) {
+    shopImporting.value = false
+    toast({ title: '店铺导入失败', description: error instanceof Error ? error.message : '请检查店铺链接', variant: 'destructive' })
+  }
+}
+
+async function restoreShopImport() {
+  const batchId = window.localStorage.getItem(LATEST_SHOP_IMPORT_STORAGE_KEY)
+  if (!batchId) return
+  shopImporting.value = true
+  await pollShopImport(batchId)
+}
+
+async function openImportedDraft(draftId: number | null) {
+  if (draftId === null) return
+  let draft = drafts.value.find((item) => item.id === draftId)
+  if (!draft) {
+    await loadDrafts()
+    draft = drafts.value.find((item) => item.id === draftId)
+  }
+  if (draft) openEditor(draft)
 }
 
 function openEditor(draft: ListingDraft) {
@@ -254,15 +320,17 @@ function formatDate(value: string) {
 }
 
 onMounted(async () => {
-  await Promise.all([loadDrafts(), loadAccounts(), restoreActiveBatch()])
+  await Promise.all([loadDrafts(), loadAccounts(), restoreActiveBatch(), restoreShopImport()])
 })
+
+onUnmounted(stopShopPolling)
 </script>
 
 <template>
   <div class="space-y-6">
     <div>
       <h2 class="text-2xl font-bold text-slate-900">商品库 / 待发布</h2>
-      <p class="mt-1 text-sm text-slate-500">从闲鱼单品链接生成草稿，并可批量预填发布页；最终提交始终由你确认。</p>
+      <p class="mt-1 text-sm text-slate-500">从闲鱼单品或店铺生成草稿，并可批量预填发布页；最终提交始终由你确认。</p>
     </div>
 
     <Card>
@@ -279,6 +347,43 @@ onMounted(async () => {
             {{ importing ? '正在解析...' : '解析并创建草稿' }}
           </Button>
         </form>
+        <div class="my-5 border-t" />
+        <form class="flex flex-col gap-3 sm:flex-row" @submit.prevent="handleShopImport">
+          <Input v-model="shopUrl" type="url" required placeholder="https://www.goofish.com/personal?userId=..." class="flex-1" />
+          <Button type="submit" variant="outline" :disabled="shopImporting || !shopUrl.trim()">
+            <LoaderCircle v-if="shopImporting" class="mr-2 h-4 w-4 animate-spin" />
+            <Store v-else class="mr-2 h-4 w-4" />
+            {{ shopImporting ? '正在同步店铺...' : '从店铺导入' }}
+          </Button>
+        </form>
+        <div v-if="shopImport" class="mt-4 rounded-lg border bg-slate-50 p-4 text-sm">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p class="font-bold text-slate-900">{{ shopImport.source_shop_name || '店铺同步任务' }}</p>
+              <p class="text-xs text-slate-500">任务 {{ shopImport.id.slice(0, 8) }} · {{ shopImport.status }}</p>
+            </div>
+            <Badge :variant="shopImport.status === 'completed' ? 'default' : 'secondary'">
+              已处理 {{ shopImport.imported + shopImport.skipped + shopImport.failed }} / {{ shopImport.total }}
+            </Badge>
+          </div>
+          <div class="mt-3 grid grid-cols-3 gap-3 text-center">
+            <div class="rounded bg-emerald-50 p-2 text-emerald-700"><strong>{{ shopImport.imported }}</strong><br />新增</div>
+            <div class="rounded bg-blue-50 p-2 text-blue-700"><strong>{{ shopImport.skipped }}</strong><br />已存在</div>
+            <div class="rounded bg-red-50 p-2 text-red-700"><strong>{{ shopImport.failed }}</strong><br />失败</div>
+          </div>
+          <p v-if="shopImport.error" class="mt-3 rounded bg-amber-50 p-3 text-amber-800">{{ shopImport.error }}</p>
+          <details v-if="shopImport.items.length" class="mt-3">
+            <summary class="cursor-pointer font-medium text-slate-700">查看逐项结果（{{ shopImport.items.length }}）</summary>
+            <div class="mt-2 max-h-64 divide-y overflow-y-auto rounded border bg-white">
+              <div v-for="item in shopImport.items" :key="item.id" class="flex items-center gap-3 p-3">
+                <span class="min-w-0 flex-1 truncate">闲鱼 #{{ item.source_item_id }}</span>
+                <span :class="item.status === 'failed' ? 'text-red-600' : 'text-slate-500'">{{ shopItemStatusLabels[item.status] }}</span>
+                <Button v-if="item.draft_id" size="sm" variant="ghost" @click="openImportedDraft(item.draft_id)">编辑草稿</Button>
+                <Button v-else size="sm" variant="ghost" as-child><a :href="item.source_url" target="_blank" rel="noopener noreferrer">查看来源</a></Button>
+              </div>
+            </div>
+          </details>
+        </div>
       </CardContent>
     </Card>
 

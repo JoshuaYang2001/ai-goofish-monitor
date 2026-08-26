@@ -75,12 +75,14 @@ class SqliteListingDraftRepository(ListingDraftRepository):
                     INSERT INTO listing_drafts (
                         source_platform, source_url, source_item_id,
                         source_seller_id, source_seller_name, source_shop_url,
+                        source_shop_name,
                         import_source_type, import_batch_id, source_snapshot_json,
                         title, description, price, images_json, status, last_error,
                         created_at, updated_at
                     ) VALUES (
                         :source_platform, :source_url, :source_item_id,
                         :source_seller_id, :source_seller_name, :source_shop_url,
+                        :source_shop_name,
                         :import_source_type, :import_batch_id, :source_snapshot_json,
                         :title, :description, :price, :images_json, :status, :last_error,
                         :created_at, :updated_at
@@ -95,6 +97,7 @@ class SqliteListingDraftRepository(ListingDraftRepository):
                     UPDATE listing_drafts SET
                         source_url=:source_url, source_seller_id=:source_seller_id,
                         source_seller_name=:source_seller_name, source_shop_url=:source_shop_url,
+                        source_shop_name=:source_shop_name,
                         source_snapshot_json=:source_snapshot_json, title=:title,
                         description=:description, price=:price, images_json=:images_json,
                         status=:status, last_error=:last_error, updated_at=:updated_at

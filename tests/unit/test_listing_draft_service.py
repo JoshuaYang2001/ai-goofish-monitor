@@ -6,6 +6,7 @@ from src.domain.models.listing_draft import ListingDraftUpdate, SourceListing
 from src.infrastructure.external.xianyu_listing_collector import (
     InvalidXianyuUrlError,
     extract_xianyu_item_id,
+    extract_xianyu_seller_id,
 )
 from src.infrastructure.persistence.sqlite_listing_draft_repository import (
     SqliteListingDraftRepository,
@@ -34,6 +35,14 @@ def test_extract_xianyu_item_id_only_accepts_supported_hosts():
     assert extract_xianyu_item_id("https://2.taobao.com/item.htm?id=987") == "987"
     with pytest.raises(InvalidXianyuUrlError):
         extract_xianyu_item_id("https://example.com/item?id=123456")
+
+
+def test_extract_xianyu_seller_id_from_shop_url():
+    assert extract_xianyu_seller_id(
+        "https://www.goofish.com/personal?userId=seller_123"
+    ) == "seller_123"
+    with pytest.raises(InvalidXianyuUrlError):
+        extract_xianyu_seller_id("https://www.goofish.com/personal")
 
 
 def test_import_update_and_preserve_source_snapshot(tmp_path):

@@ -6,14 +6,15 @@
 
 当前流程为：
 
-1. 输入单个闲鱼商品链接。
-2. 采集标题、描述、价格、图片、来源商品 ID，以及可获取的卖家和店铺信息。
-3. 同时保存不可编辑的 `source_snapshot` 和可编辑的草稿字段。
-4. 编辑草稿并将状态改为 `ready`。
-5. 选择一个或多个 `ready` 草稿及闲鱼账号，创建发布批次。
-6. 应用逐件打开闲鱼发布页，自动预填图片、标题/描述和价格。
-7. 自动化停止在发布页，由用户检查并手动点击最终“发布”。
-8. 回到系统确认发布成功，再处理批次中的下一件商品。
+1. 输入单个闲鱼商品链接，或输入店铺 URL 创建批量同步任务。
+2. 店铺任务通过正常浏览器会话滚动读取可访问商品，再逐条复用单品导入链路。
+3. 采集标题、描述、价格、图片、来源商品 ID，以及可获取的卖家和店铺信息。
+4. 同时保存不可编辑的 `source_snapshot` 和可编辑的草稿字段。
+5. 编辑草稿并将状态改为 `ready`。
+6. 选择一个或多个 `ready` 草稿及闲鱼账号，创建发布批次。
+7. 应用逐件打开闲鱼发布页，自动预填图片、标题/描述和价格。
+8. 自动化停止在发布页，由用户检查并手动点击最终“发布”。
+9. 回到系统确认发布成功，再处理批次中的下一件商品。
 
 系统不会自动点击最终发布按钮，也不会绕过登录、验证码、风控或其他平台安全措施。遇到验证、登录失效或页面结构不匹配时会停止并报告错误。
 
@@ -29,7 +30,9 @@
 - `published`：已由用户手动发布并在系统中确认。
 - `failed`：导入或发布流程失败。
 
-`SourceListing` 是采集器的标准输出，单品导入服务只依赖这个结构。未来实现整店导入时，应枚举店铺商品链接并复用现有单品采集和草稿创建能力，不要复制草稿业务逻辑。
+`SourceListing` 是采集器的标准输出。店铺采集器只枚举商品 ID；`ShopImportService` 对每个商品调用 `ListingDraftService.import_from_url`，因此详情解析、来源快照、查重和建草稿都复用单品逻辑。同一平台和 `source_item_id` 有数据库唯一约束，再次同步会汇总为新增、已存在和失败。
+
+店铺任务状态包括 `pending`、`running`、`completed`、`needs_attention` 和 `failed`，进度持久化为 `total/imported/skipped/failed`。登录失效或触发人工验证时任务进入 `needs_attention` 并停止，不继续请求。
 
 ### 发布批次
 
@@ -50,6 +53,8 @@
 - `src/infrastructure/external/xianyu_publish_browser.py`：独立浏览器启动、登录态恢复、图片下载和发布页预填。
 - `src/api/routes/listing_drafts.py`：草稿 API。
 - `src/api/routes/publish_batches.py`：发布批次 API。
+- `src/services/shop_import_service.py`：店铺任务编排与逐项汇总。
+- `src/api/routes/shop_imports.py`：创建任务和查询进度 API。
 - `web-ui/src/views/ListingDraftsView.vue`：商品库、草稿编辑和发布批次界面。
 
 ## API 概览
@@ -69,6 +74,11 @@
 - `POST /api/publish-batches/{batch_id}/jobs/{job_id}/confirm`
 - `POST /api/publish-batches/{batch_id}/jobs/{job_id}/skip`
 - `POST /api/publish-batches/{batch_id}/cancel`
+
+店铺导入：
+
+- `POST /api/shop-imports`，请求体 `{ "url": "店铺 URL" }`，返回 `202`。
+- `GET /api/shop-imports/{batch_id}`，查询任务进度、汇总和逐项结果。
 
 交互式接口文档可在后端启动后访问 `http://127.0.0.1:8000/docs`。
 
@@ -144,4 +154,6 @@ python3 -m pytest \
 - 闲鱼发布页选择器可能随页面更新而变化，修改时应保持“验证写入结果后才进入人工确认”的保护。
 - 不要在应用关闭钩子中重新关闭 `manual_review` 浏览器进程，否则会破坏人工确认流程。
 - 新增图片来源域名时使用 `PUBLISH_IMAGE_HOSTS` 明确配置，不要移除 SSRF 防护。
-- 整店导入应复用 `SourceListing` 和草稿服务，并补充批次去重、限速、失败隔离和可恢复执行。
+- 店铺只能导入当前登录会话正常可访问且页面实际加载出的商品；下架、隐藏或平台未返回的商品不会出现在任务中。
+- 页面结构和闲鱼接口可能变化；如进入登录或验证页，应由用户正常完成验证后重新发起同步。
+- 当前重新同步会创建新任务并自动跳过既有商品，不会覆盖用户已经编辑过的草稿。

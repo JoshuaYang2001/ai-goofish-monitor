@@ -200,6 +200,7 @@ SCHEMA_STATEMENTS = (
         source_seller_id TEXT,
         source_seller_name TEXT,
         source_shop_url TEXT,
+        source_shop_name TEXT,
         import_source_type TEXT NOT NULL DEFAULT 'item',
         import_batch_id TEXT,
         source_snapshot_json TEXT NOT NULL,
@@ -218,6 +219,42 @@ SCHEMA_STATEMENTS = (
     """
     CREATE INDEX IF NOT EXISTS idx_listing_drafts_status_updated
     ON listing_drafts(status, updated_at DESC)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS shop_import_batches (
+        id TEXT PRIMARY KEY,
+        source_shop_url TEXT NOT NULL,
+        source_seller_id TEXT,
+        source_shop_name TEXT,
+        status TEXT NOT NULL DEFAULT 'pending'
+            CHECK(status IN ('pending', 'running', 'completed', 'needs_attention', 'failed')),
+        total INTEGER NOT NULL DEFAULT 0,
+        imported INTEGER NOT NULL DEFAULT 0,
+        skipped INTEGER NOT NULL DEFAULT 0,
+        failed INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS shop_import_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        batch_id TEXT NOT NULL,
+        source_item_id TEXT NOT NULL,
+        source_url TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('imported', 'skipped', 'failed')),
+        draft_id INTEGER,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(batch_id) REFERENCES shop_import_batches(id) ON DELETE CASCADE,
+        FOREIGN KEY(draft_id) REFERENCES listing_drafts(id),
+        UNIQUE(batch_id, source_item_id)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_shop_import_batches_created
+    ON shop_import_batches(created_at DESC)
     """,
     """
     CREATE TABLE IF NOT EXISTS publish_batches (

@@ -25,6 +25,7 @@ class SourceListing(BaseModel):
     source_seller_id: Optional[str] = None
     source_seller_name: Optional[str] = None
     source_shop_url: Optional[str] = None
+    source_shop_name: Optional[str] = None
     title: str
     description: str = ""
     price: Optional[str] = None
@@ -50,6 +51,7 @@ class ListingDraft(BaseModel):
     source_seller_id: Optional[str] = None
     source_seller_name: Optional[str] = None
     source_shop_url: Optional[str] = None
+    source_shop_name: Optional[str] = None
     import_source_type: str = "item"
     import_batch_id: Optional[str] = None
     source_snapshot: dict[str, Any] = Field(default_factory=dict)

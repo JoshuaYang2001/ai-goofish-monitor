@@ -470,6 +470,105 @@ async def scrape_user_profile(context, user_id: str) -> dict:
     return profile_data
 
 
+async def scrape_shop_catalog(user_id: str) -> dict:
+    """使用正常登录浏览器会话滚动读取店铺全部可访问商品。"""
+    state_file = get_state_file()
+    if not os.path.exists(state_file):
+        raise FileNotFoundError(f"登录状态文件不存在：{state_file}")
+    try:
+        with open(state_file, "r", encoding="utf-8") as file:
+            snapshot_data = json.load(file)
+    except Exception:
+        snapshot_data = None
+
+    async with async_playwright() as playwright:
+        launch_kwargs = {
+            "headless": RUN_HEADLESS,
+            "args": ["--disable-dev-shm-usage", "--no-sandbox", "--disable-setuid-sandbox"],
+            "channel": _resolve_browser_channel(),
+        }
+        browser = await playwright.chromium.launch(**launch_kwargs)
+        context_kwargs = _default_context_options()
+        storage_state_arg = state_file
+        if isinstance(snapshot_data, dict) and any(
+            key in snapshot_data for key in ("env", "headers", "page", "storage")
+        ):
+            storage_state_arg = {"cookies": snapshot_data.get("cookies", [])}
+            context_kwargs.update(_build_context_overrides(snapshot_data))
+            extra_headers = _build_extra_headers(snapshot_data.get("headers"))
+            if extra_headers:
+                context_kwargs["extra_http_headers"] = extra_headers
+        context = await browser.new_context(
+            storage_state=storage_state_arg, **_clean_kwargs(context_kwargs)
+        )
+        page = await context.new_page()
+        head_future = asyncio.get_running_loop().create_future()
+        item_pages: asyncio.Queue[tuple[list, bool]] = asyncio.Queue()
+
+        async def handle_response(response: Response) -> None:
+            if "mtop.idle.web.user.page.head" in response.url and not head_future.done():
+                try:
+                    payload = await response.json()
+                    ret = str(payload.get("ret", []))
+                    if "FAIL_SYS_USER_VALIDATE" in ret:
+                        head_future.set_exception(RiskControlError("FAIL_SYS_USER_VALIDATE"))
+                    else:
+                        head_future.set_result(payload)
+                except Exception as exc:
+                    head_future.set_exception(exc)
+            elif "mtop.idle.web.xyh.item.list" in response.url:
+                try:
+                    payload = await response.json()
+                    ret = str(payload.get("ret", []))
+                    if "FAIL_SYS_USER_VALIDATE" in ret:
+                        await item_pages.put(([RiskControlError("FAIL_SYS_USER_VALIDATE")], False))
+                        return
+                    data = payload.get("data", {})
+                    await item_pages.put((data.get("cardList", []), bool(data.get("nextPage", False))))
+                except Exception as exc:
+                    await item_pages.put(([exc], False))
+
+        page.on("response", handle_response)
+        shop_url = f"https://www.goofish.com/personal?userId={user_id}"
+        try:
+            await page.goto(shop_url, wait_until="domcontentloaded", timeout=60000)
+            if _is_login_url(page.url):
+                raise LoginRequiredError("店铺页已跳转到登录页，请先人工登录闲鱼")
+            head_payload = await asyncio.wait_for(head_future, timeout=20)
+            head = await parse_user_head_data(head_payload)
+            all_cards: list[dict] = []
+            next_page = True
+            page_count = 0
+            while next_page:
+                try:
+                    cards, next_page = await asyncio.wait_for(item_pages.get(), timeout=12)
+                except asyncio.TimeoutError:
+                    if page_count == 0:
+                        content = await page.content()
+                        if "验证" in content or "FAIL_SYS_USER_VALIDATE" in content:
+                            raise RiskControlError("闲鱼要求人工验证")
+                    break
+                if cards and isinstance(cards[0], Exception):
+                    raise cards[0]
+                all_cards.extend(cards)
+                page_count += 1
+                if next_page:
+                    await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                    await random_sleep(1, 2)
+                if page_count >= 200:
+                    break
+            return {
+                "source_shop_url": shop_url,
+                "source_seller_id": user_id,
+                "source_shop_name": head.get("卖家昵称"),
+                "items": await _parse_user_items_data(all_cards),
+            }
+        finally:
+            page.remove_listener("response", handle_response)
+            await context.close()
+            await browser.close()
+
+
 async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     """
     【核心执行器】

@@ -50,11 +50,23 @@ def bootstrap_sqlite_storage(
             init_schema(conn)
             _migrate_tasks_schema(conn)
             _migrate_metrics_schema(conn)
+            _migrate_listing_draft_schema(conn)
             _import_tasks_if_needed(conn, legacy_config_file)
             _import_results_if_needed(conn, legacy_result_dir)
             _import_price_snapshots_if_needed(conn, legacy_price_history_dir)
             _backfill_metric_task_names(conn)
             _purge_retired_analysis_data(conn)
+
+
+def _migrate_listing_draft_schema(conn) -> None:
+    """为已有草稿库补充店铺名称来源字段。"""
+    columns = {
+        str(row["name"])
+        for row in conn.execute("PRAGMA table_info(listing_drafts)")
+    }
+    if "source_shop_name" not in columns:
+        conn.execute("ALTER TABLE listing_drafts ADD COLUMN source_shop_name TEXT")
+        conn.commit()
 
 
 def _migrate_tasks_schema(conn) -> None:

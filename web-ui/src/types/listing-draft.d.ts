@@ -8,6 +8,7 @@ export interface ListingDraft {
   source_seller_id: string | null
   source_seller_name: string | null
   source_shop_url: string | null
+  source_shop_name: string | null
   import_source_type: string
   import_batch_id: string | null
   source_snapshot: Record<string, unknown>
