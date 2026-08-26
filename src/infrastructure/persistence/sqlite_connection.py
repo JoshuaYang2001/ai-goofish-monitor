@@ -226,9 +226,6 @@ SCHEMA_STATEMENTS = (
         source_shop_url TEXT NOT NULL,
         source_seller_id TEXT,
         source_shop_name TEXT,
-        publish_mode TEXT NOT NULL DEFAULT 'manual',
-        publish_account_name TEXT,
-        publish_batch_id INTEGER,
         status TEXT NOT NULL DEFAULT 'pending'
             CHECK(status IN ('pending', 'running', 'completed', 'needs_attention', 'failed')),
         total INTEGER NOT NULL DEFAULT 0,
@@ -263,11 +260,6 @@ SCHEMA_STATEMENTS = (
     CREATE TABLE IF NOT EXISTS publish_batches (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         account_name TEXT NOT NULL,
-        mode TEXT NOT NULL DEFAULT 'manual'
-            CHECK(mode IN ('manual', 'automatic')),
-        automation_status TEXT NOT NULL DEFAULT 'idle'
-            CHECK(automation_status IN ('idle', 'running', 'completed', 'needs_attention')),
-        automation_error TEXT,
         status TEXT NOT NULL DEFAULT 'active'
             CHECK(status IN ('active', 'completed', 'cancelled')),
         created_at TEXT NOT NULL,

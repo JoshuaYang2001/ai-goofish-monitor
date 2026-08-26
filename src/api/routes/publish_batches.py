@@ -1,7 +1,5 @@
 """自动预填、人工确认的发布批次 API。"""
-from typing import Literal
-
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
 from src.api.dependencies import get_publish_batch_service
@@ -20,22 +18,15 @@ router = APIRouter(prefix="/api/publish-batches", tags=["publish-batches"])
 class CreatePublishBatchRequest(BaseModel):
     account_name: str = Field(min_length=1, max_length=50)
     draft_ids: list[int] = Field(min_length=1, max_length=100)
-    mode: Literal["manual", "automatic"] = "manual"
 
 
 @router.post("", response_model=PublishBatch, status_code=status.HTTP_201_CREATED)
 async def create_batch(
     request: CreatePublishBatchRequest,
-    background_tasks: BackgroundTasks,
     service: PublishBatchService = Depends(get_publish_batch_service),
 ):
     try:
-        batch = await service.create_batch(
-            request.account_name, request.draft_ids, request.mode
-        )
-        if request.mode == "automatic":
-            background_tasks.add_task(service.run_automatic, batch.id)
-        return batch
+        return await service.create_batch(request.account_name, request.draft_ids)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except (ValueError, PublishPreparationError) as exc:

@@ -71,12 +71,3 @@ def test_rejects_non_shop_url(tmp_path):
         "/api/shop-imports", json={"url": "https://example.com/personal?userId=seller-900"}
     )
     assert response.status_code == 422
-
-    missing_account = TestClient(app).post(
-        "/api/shop-imports",
-        json={
-            "url": "https://www.goofish.com/personal?userId=seller-900",
-            "publish_mode": "automatic",
-        },
-    )
-    assert missing_account.status_code == 422

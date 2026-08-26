@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Box, CheckCircle2, ExternalLink, ImagePlus, LoaderCircle, Pencil, Plus, RotateCw, Send, Store } from 'lucide-vue-next'
 import { getListingDrafts, importListing, updateListingDraft } from '@/api/listing-drafts'
 import { listAccounts, type AccountItem } from '@/api/accounts'
 import { cancelPublishBatch, confirmPublishJob, createPublishBatch, getPublishBatch, prepareNextPublishJob, skipPublishJob } from '@/api/publish-batches'
 import type { ListingDraft, ListingDraftStatus, ListingDraftUpdate } from '@/types/listing-draft'
-import type { PublishBatch, PublishJob, PublishJobStatus, PublishMode } from '@/types/publish-batch'
+import type { PublishBatch, PublishJob, PublishJobStatus } from '@/types/publish-batch'
 import { createShopImport, getShopImport } from '@/api/shop-imports'
 import type { ShopImportBatch } from '@/types/shop-import'
 import { Badge } from '@/components/ui/badge'
@@ -38,10 +38,8 @@ const selectedDraftIds = ref<number[]>([])
 const publishDialogOpen = ref(false)
 const publishWorking = ref(false)
 const selectedAccountName = ref('')
-const selectedPublishMode = ref<PublishMode>('automatic')
 const activeBatch = ref<PublishBatch | null>(null)
 const ACTIVE_BATCH_STORAGE_KEY = 'activePublishBatchId'
-let autoPublishPollTimer: number | null = null
 
 const statuses: Array<{ value: ListingDraftStatus | 'all'; label: string }> = [
   { value: 'all', label: '全部' },
@@ -60,8 +58,6 @@ const filteredDrafts = computed(() => activeStatus.value === 'all'
   ? drafts.value
   : drafts.value.filter((draft) => draft.status === activeStatus.value))
 
-const selectableDrafts = computed(() => filteredDrafts.value.filter((draft) => isDraftSelectable(draft)))
-
 const awaitingJob = computed(() => activeBatch.value?.jobs.find((job) => job.status === 'awaiting_confirmation') ?? null)
 const hasQueuedJobs = computed(() => activeBatch.value?.jobs.some((job) => ['queued', 'preparing'].includes(job.status)) ?? false)
 const completedJobCount = computed(() => activeBatch.value?.jobs.filter((job) => ['published', 'skipped', 'failed'].includes(job.status)).length ?? 0)
@@ -75,21 +71,6 @@ const shopItemStatusLabels = { imported: '已新增', skipped: '已存在', fail
 
 function countStatus(status: ListingDraftStatus | 'all') {
   return status === 'all' ? drafts.value.length : drafts.value.filter((item) => item.status === status).length
-}
-
-function isDraftSelectable(draft: ListingDraft) {
-  if (activeBatch.value) return false
-  return selectedPublishMode.value === 'automatic'
-    ? ['draft', 'ready'].includes(draft.status)
-    : draft.status === 'ready'
-}
-
-function selectAllVisibleDrafts() {
-  selectedDraftIds.value = selectableDrafts.value.map((draft) => draft.id)
-}
-
-function clearDraftSelection() {
-  selectedDraftIds.value = []
 }
 
 async function loadDrafts() {
@@ -117,42 +98,10 @@ async function restoreActiveBatch() {
   if (!stored || !/^\d+$/.test(stored)) return
   try {
     const batch = await getPublishBatch(Number(stored))
-    activeBatch.value = batch
-    if (batch.mode === 'automatic' && batch.status === 'active') scheduleAutoPublishPoll(batch.id)
-    else if (batch.status !== 'active') window.localStorage.removeItem(ACTIVE_BATCH_STORAGE_KEY)
+    if (batch.status === 'active') activeBatch.value = batch
+    else window.localStorage.removeItem(ACTIVE_BATCH_STORAGE_KEY)
   } catch {
     window.localStorage.removeItem(ACTIVE_BATCH_STORAGE_KEY)
-  }
-}
-
-function stopAutoPublishPolling() {
-  if (autoPublishPollTimer !== null) window.clearTimeout(autoPublishPollTimer)
-  autoPublishPollTimer = null
-}
-
-function scheduleAutoPublishPoll(batchId: number) {
-  stopAutoPublishPolling()
-  autoPublishPollTimer = window.setTimeout(() => pollAutomaticBatch(batchId), 1000)
-}
-
-async function pollAutomaticBatch(batchId: number) {
-  try {
-    activeBatch.value = await getPublishBatch(batchId)
-    if (activeBatch.value.status === 'active' && ['idle', 'running'].includes(activeBatch.value.automation_status)) {
-      scheduleAutoPublishPoll(batchId)
-      return
-    }
-    stopAutoPublishPolling()
-    window.localStorage.removeItem(ACTIVE_BATCH_STORAGE_KEY)
-    await loadDrafts()
-    if (activeBatch.value.automation_status === 'completed') {
-      toast({ title: '自动发布完成', description: `已发布 ${completedJobCount.value} 件商品` })
-    } else {
-      toast({ title: '自动发布已停止', description: activeBatch.value.automation_error || '请检查任务结果后重试', variant: 'destructive' })
-    }
-  } catch (error) {
-    stopAutoPublishPolling()
-    toast({ title: '发布进度读取失败', description: error instanceof Error ? error.message : '请稍后刷新', variant: 'destructive' })
   }
 }
 
@@ -187,12 +136,6 @@ async function pollShopImport(batchId: string) {
     }
     shopImporting.value = false
     await loadDrafts()
-    if (shopImport.value.publish_batch_id) {
-      activeBatch.value = await getPublishBatch(shopImport.value.publish_batch_id)
-      window.localStorage.setItem(ACTIVE_BATCH_STORAGE_KEY, String(activeBatch.value.id))
-      publishDialogOpen.value = true
-      if (activeBatch.value.status === 'active') scheduleAutoPublishPoll(activeBatch.value.id)
-    }
     if (shopImport.value.status === 'completed') {
       toast({ title: '店铺导入完成', description: `新增 ${shopImport.value.imported}，已存在 ${shopImport.value.skipped}，失败 ${shopImport.value.failed}` })
     } else {
@@ -208,16 +151,7 @@ async function handleShopImport() {
   if (!shopUrl.value.trim()) return
   shopImporting.value = true
   try {
-    if (selectedPublishMode.value === 'automatic' && !selectedAccountName.value) {
-      toast({ title: '请选择发布账号', description: '自动模式需要目标闲鱼账号', variant: 'destructive' })
-      shopImporting.value = false
-      return
-    }
-    shopImport.value = await createShopImport(
-      shopUrl.value.trim(),
-      selectedPublishMode.value,
-      selectedPublishMode.value === 'automatic' ? selectedAccountName.value : undefined,
-    )
+    shopImport.value = await createShopImport(shopUrl.value.trim())
     window.localStorage.setItem(LATEST_SHOP_IMPORT_STORAGE_KEY, shopImport.value.id)
     shopUrl.value = ''
     await pollShopImport(shopImport.value.id)
@@ -273,16 +207,11 @@ async function startPublishBatch() {
   if (!selectedAccountName.value || !selectedDraftIds.value.length) return
   publishWorking.value = true
   try {
-    activeBatch.value = await createPublishBatch(selectedAccountName.value, selectedDraftIds.value, selectedPublishMode.value)
+    activeBatch.value = await createPublishBatch(selectedAccountName.value, selectedDraftIds.value)
     window.localStorage.setItem(ACTIVE_BATCH_STORAGE_KEY, String(activeBatch.value.id))
     selectedDraftIds.value = []
     await loadDrafts()
-    if (activeBatch.value.mode === 'automatic') {
-      toast({ title: '自动发布已启动', description: '系统会并行预填、逐件提交；遇到登录或验证会立即停止' })
-      scheduleAutoPublishPoll(activeBatch.value.id)
-    } else {
-      toast({ title: '人工发布批次已创建', description: '点击“打开下一件”后会启动闲鱼发布窗口' })
-    }
+    toast({ title: '发布批次已创建', description: '点击“打开下一件”后会启动闲鱼发布窗口' })
   } catch (error) {
     toast({ title: '创建失败', description: error instanceof Error ? error.message : '无法创建发布批次', variant: 'destructive' })
   } finally {
@@ -338,7 +267,6 @@ async function cancelCurrentBatch() {
   publishWorking.value = true
   try {
     activeBatch.value = await cancelPublishBatch(activeBatch.value.id)
-    stopAutoPublishPolling()
     await syncBatchCompletion()
     publishDialogOpen.value = false
     toast({ title: '发布批次已取消', description: '未处理商品已恢复为 ready' })
@@ -347,12 +275,6 @@ async function cancelCurrentBatch() {
   } finally {
     publishWorking.value = false
   }
-}
-
-function closeFinishedBatch() {
-  window.localStorage.removeItem(ACTIVE_BATCH_STORAGE_KEY)
-  activeBatch.value = null
-  publishDialogOpen.value = false
 }
 
 async function syncBatchCompletion() {
@@ -401,17 +323,7 @@ onMounted(async () => {
   await Promise.all([loadDrafts(), loadAccounts(), restoreActiveBatch(), restoreShopImport()])
 })
 
-watch(selectedPublishMode, () => {
-  selectedDraftIds.value = selectedDraftIds.value.filter((draftId) => {
-    const draft = drafts.value.find((item) => item.id === draftId)
-    return draft ? isDraftSelectable(draft) : false
-  })
-})
-
-onUnmounted(() => {
-  stopShopPolling()
-  stopAutoPublishPolling()
-})
+onUnmounted(stopShopPolling)
 </script>
 
 <template>
@@ -427,26 +339,6 @@ onUnmounted(() => {
         <CardDescription>使用当前账号的正常登录状态读取商品；遇到验证时会停止导入。</CardDescription>
       </CardHeader>
       <CardContent>
-        <div class="mb-5 grid gap-4 rounded-lg border bg-slate-50 p-4 sm:grid-cols-2">
-          <div class="space-y-2">
-            <Label for="library-publish-mode">处理模式</Label>
-            <select id="library-publish-mode" v-model="selectedPublishMode" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
-              <option value="automatic">自动发布：跳过逐条确认</option>
-              <option value="manual">手动整理：保留草稿流程</option>
-            </select>
-          </div>
-          <div v-if="selectedPublishMode === 'automatic'" class="space-y-2">
-            <Label for="library-publish-account">自动发布到</Label>
-            <select id="library-publish-account" v-model="selectedAccountName" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
-              <option v-for="account in accounts" :key="account.name" :value="account.name">{{ account.name }}</option>
-            </select>
-          </div>
-          <p class="text-sm text-slate-500 sm:col-span-2">
-            {{ selectedPublishMode === 'automatic'
-              ? '店铺新增商品导入后会直接进入自动发布，不需要逐条改成“准备发布”。'
-              : '商品先保存为草稿，你可以编辑后再标记为准备发布。' }}
-          </p>
-        </div>
         <form class="flex flex-col gap-3 sm:flex-row" @submit.prevent="handleImport">
           <Input v-model="importUrl" type="url" required placeholder="https://www.goofish.com/item?id=..." class="flex-1" />
           <Button type="submit" :disabled="importing || !importUrl.trim()">
@@ -508,17 +400,11 @@ onUnmounted(() => {
       <Button size="sm" variant="ghost" class="ml-auto" :disabled="loading" @click="loadDrafts">
         <RotateCw class="mr-2 h-4 w-4" :class="{ 'animate-spin': loading }" />刷新
       </Button>
-      <Button v-if="!activeBatch" size="sm" variant="outline" :disabled="!selectableDrafts.length" @click="selectAllVisibleDrafts">
-        全选可发布商品
-      </Button>
-      <Button v-if="!activeBatch && selectedDraftIds.length" size="sm" variant="ghost" @click="clearDraftSelection">
-        清空选择
-      </Button>
       <Button v-if="activeBatch?.status === 'active'" size="sm" @click="openPublishDialog">
-        <Send class="mr-2 h-4 w-4" />继续{{ activeBatch.mode === 'automatic' ? '自动发布' : '人工批次' }} #{{ activeBatch.id }}
+        <Send class="mr-2 h-4 w-4" />继续批次 #{{ activeBatch.id }}
       </Button>
       <Button v-else size="sm" :disabled="!selectedDraftIds.length" @click="openPublishDialog">
-        <Send class="mr-2 h-4 w-4" />批量发布（{{ selectedDraftIds.length }}）
+        <Send class="mr-2 h-4 w-4" />批量预填（{{ selectedDraftIds.length }}）
       </Button>
     </div>
 
@@ -533,7 +419,7 @@ onUnmounted(() => {
       <Card v-for="draft in filteredDrafts" :key="draft.id">
         <CardContent class="flex flex-col gap-4 p-5 sm:flex-row sm:items-center">
           <Checkbox
-            v-if="isDraftSelectable(draft)"
+            v-if="draft.status === 'ready' && !activeBatch"
             :model-value="selectedDraftIds.includes(draft.id)"
             :aria-label="`选择 ${draft.title}`"
             @update:model-value="toggleDraftSelection(draft.id, $event === true)"
@@ -597,13 +483,13 @@ onUnmounted(() => {
     <Dialog v-model:open="publishDialogOpen">
       <DialogContent class="max-h-[90vh] max-w-2xl overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>批量发布</DialogTitle>
-          <DialogDescription>可选择人工确认，或由系统逐件顺序发布；遇到登录或验证会立即停止。</DialogDescription>
+          <DialogTitle>批量预填 / 人工确认发布</DialogTitle>
+          <DialogDescription>系统只填写图片、描述和价格，不会点击闲鱼最终“发布”按钮。</DialogDescription>
         </DialogHeader>
 
         <div v-if="!activeBatch" class="space-y-5 py-2">
           <div class="rounded-lg bg-amber-50 p-4 text-sm text-amber-800">
-            已选择 {{ selectedDraftIds.length }} 件商品。自动模式可直接发布 draft/ready 商品；人工模式只接受 ready 商品。
+            已选择 {{ selectedDraftIds.length }} 件 ready 商品。发布时将按顺序一次打开一件，遇到验证会停止。
           </div>
           <div class="space-y-2">
             <Label for="publish-account">目标闲鱼账号</Label>
@@ -612,37 +498,15 @@ onUnmounted(() => {
             </select>
             <p v-if="!accounts.length" class="text-sm text-red-500">暂无账号，请先到账号管理添加登录状态。</p>
           </div>
-          <div class="space-y-2">
-            <Label for="publish-mode">发布方式</Label>
-            <select id="publish-mode" v-model="selectedPublishMode" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
-              <option value="automatic">并行预填、顺序自动发布</option>
-              <option value="manual">预填后由我手动确认</option>
-            </select>
-            <p class="text-sm text-slate-500">
-              {{ selectedPublishMode === 'automatic'
-                ? '系统可同时预填少量页面，但最终发布严格排队，确认上一件成功后才提交下一件。'
-                : '系统只预填内容并保留闲鱼页面，由你检查并点击最终发布。' }}
-            </p>
-          </div>
         </div>
 
         <div v-else class="space-y-5 py-2">
           <div class="flex items-center justify-between rounded-lg bg-slate-50 p-4">
-            <div><p class="font-bold">批次 #{{ activeBatch.id }}</p><p class="text-sm text-slate-500">账号：{{ activeBatch.account_name }} · {{ activeBatch.mode === 'automatic' ? '并行预填 / 顺序提交' : '人工确认' }}</p></div>
+            <div><p class="font-bold">批次 #{{ activeBatch.id }}</p><p class="text-sm text-slate-500">账号：{{ activeBatch.account_name }}</p></div>
             <Badge>{{ completedJobCount }} / {{ activeBatch.jobs.length }}</Badge>
           </div>
 
-          <div v-if="activeBatch.mode === 'automatic' && activeBatch.automation_status === 'running'" class="rounded-xl border border-blue-200 bg-blue-50 p-4 text-blue-800">
-            <p class="font-bold">正在并行预填、顺序发布</p>
-            <p class="mt-1 text-sm">可以同时准备少量页面，但最终提交始终一次一件，并在确认成功后继续。</p>
-          </div>
-
-          <div v-if="activeBatch.mode === 'automatic' && activeBatch.automation_error" class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-800">
-            <p class="font-bold">自动发布已停止</p>
-            <p class="mt-1 text-sm">{{ activeBatch.automation_error }}</p>
-          </div>
-
-          <div v-if="activeBatch.mode === 'manual' && awaitingJob" class="rounded-xl border border-blue-200 bg-blue-50 p-4">
+          <div v-if="awaitingJob" class="rounded-xl border border-blue-200 bg-blue-50 p-4">
             <p class="font-bold text-blue-900">已预填，请在闲鱼页面检查并手动发布</p>
             <p class="mt-1 text-sm text-blue-700">{{ awaitingJob.draft_title }}</p>
             <ol class="mt-3 list-inside list-decimal space-y-1 text-sm text-blue-800">
@@ -655,7 +519,7 @@ onUnmounted(() => {
           <div class="divide-y rounded-lg border">
             <div v-for="job in activeBatch.jobs" :key="job.id" class="flex items-center gap-3 p-3 text-sm">
               <img v-if="job.draft_image" :src="job.draft_image" alt="" class="h-10 w-10 rounded object-cover" />
-              <div class="min-w-0 flex-1"><p class="truncate font-medium">{{ job.position }}. {{ job.draft_title }}</p><p v-if="job.error" class="text-xs text-red-500">{{ job.error }}</p></div>
+              <div class="min-w-0 flex-1"><p class="truncate font-medium">{{ job.position }}. {{ job.draft_title }}</p><p v-if="job.error" class="truncate text-xs text-red-500">{{ job.error }}</p></div>
               <Badge :variant="job.status === 'published' ? 'default' : 'secondary'">{{ publishJobLabels[job.status] }}</Badge>
             </div>
           </div>
@@ -669,14 +533,10 @@ onUnmounted(() => {
           <template v-if="!activeBatch">
             <Button variant="outline" @click="publishDialogOpen = false">取消</Button>
             <Button :disabled="publishWorking || !selectedAccountName || !accounts.length" @click="startPublishBatch">
-              <LoaderCircle v-if="publishWorking" class="mr-2 h-4 w-4 animate-spin" />{{ selectedPublishMode === 'automatic' ? '开始自动发布' : '创建人工发布批次' }}
+              <LoaderCircle v-if="publishWorking" class="mr-2 h-4 w-4 animate-spin" />创建发布批次
             </Button>
           </template>
-          <template v-else-if="activeBatch.mode === 'automatic' && activeBatch.status === 'active'">
-            <Button variant="ghost" :disabled="publishWorking" @click="cancelCurrentBatch">停止后续发布</Button>
-            <Button variant="outline" @click="publishDialogOpen = false">后台继续</Button>
-          </template>
-          <template v-else-if="activeBatch.mode === 'manual' && activeBatch.status === 'active'">
+          <template v-else-if="activeBatch.status === 'active'">
             <Button variant="ghost" :disabled="publishWorking" @click="cancelCurrentBatch">取消整个批次</Button>
             <Button v-if="awaitingJob" variant="outline" :disabled="publishWorking" @click="skipCurrentJob(awaitingJob)">跳过此商品</Button>
             <Button v-if="awaitingJob" :disabled="publishWorking" @click="confirmCurrentJob(awaitingJob)">
@@ -686,7 +546,7 @@ onUnmounted(() => {
               <LoaderCircle v-if="publishWorking" class="mr-2 h-4 w-4 animate-spin" /><Send v-else class="mr-2 h-4 w-4" />打开下一件并预填
             </Button>
           </template>
-          <Button v-else @click="closeFinishedBatch">关闭</Button>
+          <Button v-else @click="publishDialogOpen = false">关闭</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -1,5 +1,4 @@
 import asyncio
-from types import SimpleNamespace
 
 from src.domain.models.listing_draft import SourceListing
 from src.domain.models.shop_import import ShopCatalog, ShopCatalogItem
@@ -39,26 +38,13 @@ class RiskShopCollector:
         raise RiskControlError("需要验证")
 
 
-class FakePublisher:
-    def __init__(self):
-        self.created = []
-        self.ran = []
-
-    async def create_batch(self, account_name, draft_ids, mode="manual"):
-        self.created.append((account_name, draft_ids, mode))
-        return SimpleNamespace(id=77)
-
-    async def run_automatic(self, batch_id):
-        self.ran.append(batch_id)
-
-
-def _service(tmp_path, shop_collector, publisher=None):
+def _service(tmp_path, shop_collector):
     db_path = str(tmp_path / "shop.sqlite3")
     listing_service = ListingDraftService(
         SqliteListingDraftRepository(db_path), FakeListingCollector()
     )
     return ShopImportService(
-        SqliteShopImportRepository(db_path), shop_collector, listing_service, publisher
+        SqliteShopImportRepository(db_path), shop_collector, listing_service
     ), listing_service
 
 
@@ -91,24 +77,3 @@ def test_shop_sync_stops_for_manual_verification(tmp_path):
     result = asyncio.run(service.run(batch.id))
     assert result.status == "needs_attention"
     assert "人工验证" in result.error
-
-
-def test_shop_sync_can_start_automatic_publish_for_new_drafts(tmp_path):
-    publisher = FakePublisher()
-    service, _ = _service(tmp_path, FakeShopCollector(), publisher)
-    batch = asyncio.run(
-        service.create(
-            "https://www.goofish.com/personal?userId=seller-1",
-            publish_mode="automatic",
-            publish_account_name="acc",
-        )
-    )
-
-    result = asyncio.run(service.run(batch.id))
-
-    assert result.status == "completed"
-    assert result.publish_batch_id == 77
-    assert publisher.created[0][0] == "acc"
-    assert publisher.created[0][2] == "automatic"
-    assert len(publisher.created[0][1]) == 2
-    assert publisher.ran == [77]

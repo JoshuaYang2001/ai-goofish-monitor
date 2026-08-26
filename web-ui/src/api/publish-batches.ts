@@ -1,15 +1,11 @@
 import { http } from '@/lib/http'
 import type { PublishBatch } from '@/types/publish-batch'
 
-export function createPublishBatch(
-  accountName: string,
-  draftIds: number[],
-  mode: 'manual' | 'automatic' = 'manual',
-): Promise<PublishBatch> {
+export function createPublishBatch(accountName: string, draftIds: number[]): Promise<PublishBatch> {
   return http('/api/publish-batches', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ account_name: accountName, draft_ids: draftIds, mode }),
+    body: JSON.stringify({ account_name: accountName, draft_ids: draftIds }),
   })
 }
 

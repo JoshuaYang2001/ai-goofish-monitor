@@ -10,12 +10,13 @@
 2. 店铺任务通过正常浏览器会话滚动读取可访问商品，再逐条复用单品导入链路。
 3. 采集标题、描述、价格、图片、来源商品 ID，以及可获取的卖家和店铺信息。
 4. 同时保存不可编辑的 `source_snapshot` 和可编辑的草稿字段。
-5. 手动模式下编辑草稿并将状态改为 `ready`；自动模式可跳过此步骤。
-6. 选择一个或多个 `ready` 草稿及闲鱼账号，创建发布批次，并选择发布方式。
-7. `manual` 模式逐件预填后停留页面，由用户检查、点击发布并回到系统确认。
-8. `automatic` 模式可并行打开并预填少量页面，但最终点击发布严格串行，确认上一件成功后才提交下一件。
+5. 编辑草稿并将状态改为 `ready`。
+6. 选择一个或多个 `ready` 草稿及闲鱼账号，创建发布批次。
+7. 应用逐件打开闲鱼发布页，自动预填图片、标题/描述和价格。
+8. 自动化停止在发布页，由用户检查并手动点击最终“发布”。
+9. 回到系统确认发布成功，再处理批次中的下一件商品。
 
-只有用户明确选择 `automatic` 模式时系统才会点击最终发布按钮。系统不会绕过登录、验证码、风控或其他平台安全措施；遇到验证、登录失效、频率限制或无法确认发布成功时会停止批次、恢复尚未处理的草稿并报告错误。
+系统不会自动点击最终发布按钮，也不会绕过登录、验证码、风控或其他平台安全措施。遇到验证、登录失效或页面结构不匹配时会停止并报告错误。
 
 ## 关键设计
 
@@ -33,15 +34,11 @@
 
 店铺任务状态包括 `pending`、`running`、`completed`、`needs_attention` 和 `failed`，进度持久化为 `total/imported/skipped/failed`。登录失效或触发人工验证时任务进入 `needs_attention` 并停止，不继续请求。
 
-店铺导入请求可携带 `publish_mode=automatic` 与目标账号。系统只把本次 `imported` 的新草稿直接加入自动发布批次，`skipped` 的既有商品不会重复发布。导入任务持久化 `publish_batch_id`，页面刷新后仍能继续查询发布进度。商品库在自动模式下允许批量选择 `draft/ready` 商品，并支持全选后逐项取消；人工模式仍只允许选择 `ready` 商品。
-
 ### 发布批次
 
-批次模式包括 `manual` 与 `automatic`；自动执行状态包括 `idle`、`running`、`completed` 和 `needs_attention`。批次任务状态包括 `queued`、`preparing`、`awaiting_confirmation`、`published`、`skipped` 和 `failed`。
+批次任务状态包括 `queued`、`preparing`、`awaiting_confirmation`、`published`、`skipped` 和 `failed`。
 
 预填成功后任务进入 `awaiting_confirmation`。发布浏览器运行在独立的 Chrome/Chromium 进程中，应用结束自动化连接时不会关闭正在人工审核的窗口。失败、跳过或取消等不需要人工审核的路径仍会清理浏览器和临时资源。
-
-自动模式不会进入人工确认状态，而是预填后点击发布并复用同一发布成功判定。默认并行预填 2 件（`AUTO_PUBLISH_PREPARE_CONCURRENCY`，最大 3），最终提交始终只有一个通道；两次提交默认固定等待 5 秒，可通过 `AUTO_PUBLISH_INTERVAL_SECONDS` 调整。任何验证或异常都会终止当前自动批次，不会加入随机化伪装、隐藏浏览器自动化或绕过平台限制。
 
 浏览器会话以“租户 + 批次”隔离。图片下载限制为最多 9 张、单张最多 15 MB，默认仅允许闲鱼/淘宝 CDN 域名，并拒绝内网或本机地址。
 
@@ -71,7 +68,7 @@
 
 发布批次：
 
-- `POST /api/publish-batches`，请求体可传 `mode: "manual" | "automatic"`
+- `POST /api/publish-batches`
 - `GET /api/publish-batches/{batch_id}`
 - `POST /api/publish-batches/{batch_id}/prepare-next`
 - `POST /api/publish-batches/{batch_id}/jobs/{job_id}/confirm`
@@ -80,7 +77,7 @@
 
 店铺导入：
 
-- `POST /api/shop-imports`，请求体支持 `url`、`publish_mode`、`publish_account_name`，返回 `202`。
+- `POST /api/shop-imports`，请求体 `{ "url": "店铺 URL" }`，返回 `202`。
 - `GET /api/shop-imports/{batch_id}`，查询任务进度、汇总和逐项结果。
 
 交互式接口文档可在后端启动后访问 `http://127.0.0.1:8000/docs`。

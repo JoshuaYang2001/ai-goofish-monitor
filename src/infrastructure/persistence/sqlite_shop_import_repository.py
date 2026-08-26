@@ -37,12 +37,10 @@ class SqliteShopImportRepository(ShopImportRepository):
                 """
                 INSERT INTO shop_import_batches (
                     id, source_shop_url, source_seller_id, source_shop_name,
-                    publish_mode, publish_account_name, publish_batch_id,
                     status, total, imported, skipped, failed, error,
                     created_at, updated_at
                 ) VALUES (
                     :id, :source_shop_url, :source_seller_id, :source_shop_name,
-                    :publish_mode, :publish_account_name, :publish_batch_id,
                     :status, :total, :imported, :skipped, :failed, :error,
                     :created_at, :updated_at
                 )
@@ -79,9 +77,6 @@ class SqliteShopImportRepository(ShopImportRepository):
                 UPDATE shop_import_batches SET
                     source_seller_id=:source_seller_id,
                     source_shop_name=:source_shop_name,
-                    publish_mode=:publish_mode,
-                    publish_account_name=:publish_account_name,
-                    publish_batch_id=:publish_batch_id,
                     status=:status, total=:total, imported=:imported,
                     skipped=:skipped, failed=:failed, error=:error,
                     updated_at=:updated_at
