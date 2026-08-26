@@ -42,6 +42,9 @@ class ShopImportBatch(BaseModel):
     source_shop_url: str
     source_seller_id: Optional[str] = None
     source_shop_name: Optional[str] = None
+    publish_mode: str = "manual"
+    publish_account_name: Optional[str] = None
+    publish_batch_id: Optional[int] = None
     status: ShopImportStatus = ShopImportStatus.PENDING
     total: int = 0
     imported: int = 0

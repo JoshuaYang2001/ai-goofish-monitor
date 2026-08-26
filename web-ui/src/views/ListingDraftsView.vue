@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Box, CheckCircle2, ExternalLink, ImagePlus, LoaderCircle, Pencil, Plus, RotateCw, Send, Store } from 'lucide-vue-next'
 import { getListingDrafts, importListing, updateListingDraft } from '@/api/listing-drafts'
 import { listAccounts, type AccountItem } from '@/api/accounts'
@@ -60,6 +60,8 @@ const filteredDrafts = computed(() => activeStatus.value === 'all'
   ? drafts.value
   : drafts.value.filter((draft) => draft.status === activeStatus.value))
 
+const selectableDrafts = computed(() => filteredDrafts.value.filter((draft) => isDraftSelectable(draft)))
+
 const awaitingJob = computed(() => activeBatch.value?.jobs.find((job) => job.status === 'awaiting_confirmation') ?? null)
 const hasQueuedJobs = computed(() => activeBatch.value?.jobs.some((job) => ['queued', 'preparing'].includes(job.status)) ?? false)
 const completedJobCount = computed(() => activeBatch.value?.jobs.filter((job) => ['published', 'skipped', 'failed'].includes(job.status)).length ?? 0)
@@ -73,6 +75,21 @@ const shopItemStatusLabels = { imported: '已新增', skipped: '已存在', fail
 
 function countStatus(status: ListingDraftStatus | 'all') {
   return status === 'all' ? drafts.value.length : drafts.value.filter((item) => item.status === status).length
+}
+
+function isDraftSelectable(draft: ListingDraft) {
+  if (activeBatch.value) return false
+  return selectedPublishMode.value === 'automatic'
+    ? ['draft', 'ready'].includes(draft.status)
+    : draft.status === 'ready'
+}
+
+function selectAllVisibleDrafts() {
+  selectedDraftIds.value = selectableDrafts.value.map((draft) => draft.id)
+}
+
+function clearDraftSelection() {
+  selectedDraftIds.value = []
 }
 
 async function loadDrafts() {
@@ -170,6 +187,12 @@ async function pollShopImport(batchId: string) {
     }
     shopImporting.value = false
     await loadDrafts()
+    if (shopImport.value.publish_batch_id) {
+      activeBatch.value = await getPublishBatch(shopImport.value.publish_batch_id)
+      window.localStorage.setItem(ACTIVE_BATCH_STORAGE_KEY, String(activeBatch.value.id))
+      publishDialogOpen.value = true
+      if (activeBatch.value.status === 'active') scheduleAutoPublishPoll(activeBatch.value.id)
+    }
     if (shopImport.value.status === 'completed') {
       toast({ title: '店铺导入完成', description: `新增 ${shopImport.value.imported}，已存在 ${shopImport.value.skipped}，失败 ${shopImport.value.failed}` })
     } else {
@@ -185,7 +208,16 @@ async function handleShopImport() {
   if (!shopUrl.value.trim()) return
   shopImporting.value = true
   try {
-    shopImport.value = await createShopImport(shopUrl.value.trim())
+    if (selectedPublishMode.value === 'automatic' && !selectedAccountName.value) {
+      toast({ title: '请选择发布账号', description: '自动模式需要目标闲鱼账号', variant: 'destructive' })
+      shopImporting.value = false
+      return
+    }
+    shopImport.value = await createShopImport(
+      shopUrl.value.trim(),
+      selectedPublishMode.value,
+      selectedPublishMode.value === 'automatic' ? selectedAccountName.value : undefined,
+    )
     window.localStorage.setItem(LATEST_SHOP_IMPORT_STORAGE_KEY, shopImport.value.id)
     shopUrl.value = ''
     await pollShopImport(shopImport.value.id)
@@ -369,6 +401,13 @@ onMounted(async () => {
   await Promise.all([loadDrafts(), loadAccounts(), restoreActiveBatch(), restoreShopImport()])
 })
 
+watch(selectedPublishMode, () => {
+  selectedDraftIds.value = selectedDraftIds.value.filter((draftId) => {
+    const draft = drafts.value.find((item) => item.id === draftId)
+    return draft ? isDraftSelectable(draft) : false
+  })
+})
+
 onUnmounted(() => {
   stopShopPolling()
   stopAutoPublishPolling()
@@ -388,6 +427,26 @@ onUnmounted(() => {
         <CardDescription>使用当前账号的正常登录状态读取商品；遇到验证时会停止导入。</CardDescription>
       </CardHeader>
       <CardContent>
+        <div class="mb-5 grid gap-4 rounded-lg border bg-slate-50 p-4 sm:grid-cols-2">
+          <div class="space-y-2">
+            <Label for="library-publish-mode">处理模式</Label>
+            <select id="library-publish-mode" v-model="selectedPublishMode" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
+              <option value="automatic">自动发布：跳过逐条确认</option>
+              <option value="manual">手动整理：保留草稿流程</option>
+            </select>
+          </div>
+          <div v-if="selectedPublishMode === 'automatic'" class="space-y-2">
+            <Label for="library-publish-account">自动发布到</Label>
+            <select id="library-publish-account" v-model="selectedAccountName" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
+              <option v-for="account in accounts" :key="account.name" :value="account.name">{{ account.name }}</option>
+            </select>
+          </div>
+          <p class="text-sm text-slate-500 sm:col-span-2">
+            {{ selectedPublishMode === 'automatic'
+              ? '店铺新增商品导入后会直接进入自动发布，不需要逐条改成“准备发布”。'
+              : '商品先保存为草稿，你可以编辑后再标记为准备发布。' }}
+          </p>
+        </div>
         <form class="flex flex-col gap-3 sm:flex-row" @submit.prevent="handleImport">
           <Input v-model="importUrl" type="url" required placeholder="https://www.goofish.com/item?id=..." class="flex-1" />
           <Button type="submit" :disabled="importing || !importUrl.trim()">
@@ -449,6 +508,12 @@ onUnmounted(() => {
       <Button size="sm" variant="ghost" class="ml-auto" :disabled="loading" @click="loadDrafts">
         <RotateCw class="mr-2 h-4 w-4" :class="{ 'animate-spin': loading }" />刷新
       </Button>
+      <Button v-if="!activeBatch" size="sm" variant="outline" :disabled="!selectableDrafts.length" @click="selectAllVisibleDrafts">
+        全选可发布商品
+      </Button>
+      <Button v-if="!activeBatch && selectedDraftIds.length" size="sm" variant="ghost" @click="clearDraftSelection">
+        清空选择
+      </Button>
       <Button v-if="activeBatch?.status === 'active'" size="sm" @click="openPublishDialog">
         <Send class="mr-2 h-4 w-4" />继续{{ activeBatch.mode === 'automatic' ? '自动发布' : '人工批次' }} #{{ activeBatch.id }}
       </Button>
@@ -468,7 +533,7 @@ onUnmounted(() => {
       <Card v-for="draft in filteredDrafts" :key="draft.id">
         <CardContent class="flex flex-col gap-4 p-5 sm:flex-row sm:items-center">
           <Checkbox
-            v-if="draft.status === 'ready' && !activeBatch"
+            v-if="isDraftSelectable(draft)"
             :model-value="selectedDraftIds.includes(draft.id)"
             :aria-label="`选择 ${draft.title}`"
             @update:model-value="toggleDraftSelection(draft.id, $event === true)"
@@ -538,7 +603,7 @@ onUnmounted(() => {
 
         <div v-if="!activeBatch" class="space-y-5 py-2">
           <div class="rounded-lg bg-amber-50 p-4 text-sm text-amber-800">
-            已选择 {{ selectedDraftIds.length }} 件 ready 商品。发布时将按顺序一次打开一件，遇到验证会停止。
+            已选择 {{ selectedDraftIds.length }} 件商品。自动模式可直接发布 draft/ready 商品；人工模式只接受 ready 商品。
           </div>
           <div class="space-y-2">
             <Label for="publish-account">目标闲鱼账号</Label>

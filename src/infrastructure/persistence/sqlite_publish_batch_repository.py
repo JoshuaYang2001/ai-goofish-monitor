@@ -94,13 +94,20 @@ class SqlitePublishBatchRepository(PublishBatchRepository):
             ).fetchall()
             states = {int(row["id"]): str(row["status"]) for row in rows}
             missing = [draft_id for draft_id in unique_ids if draft_id not in states]
+            allowed_states = {"draft", "ready"} if mode == "automatic" else {"ready"}
             invalid = [
-                draft_id for draft_id in unique_ids if states.get(draft_id) != "ready"
+                draft_id
+                for draft_id in unique_ids
+                if states.get(draft_id) not in allowed_states
             ]
             if missing:
                 raise LookupError(f"商品草稿不存在：{missing}")
             if invalid:
-                raise ValueError(f"只有 ready 草稿可以加入发布批次：{invalid}")
+                if mode == "automatic":
+                    raise ValueError(
+                        f"只有 draft/ready 草稿可以自动发布：{invalid}"
+                    )
+                raise ValueError(f"只有 ready 草稿可以加入人工发布批次：{invalid}")
 
             cursor = conn.execute(
                 """

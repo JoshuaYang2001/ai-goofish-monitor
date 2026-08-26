@@ -59,7 +59,7 @@ class FakeBrowserManager:
         await self.clear_current_job(batch_id)
 
 
-def _save_ready_draft(repository, item_id: str, title: str):
+def _save_ready_draft(repository, item_id: str, title: str, status="ready"):
     return asyncio.run(
         repository.save(
             ListingDraft(
@@ -70,7 +70,7 @@ def _save_ready_draft(repository, item_id: str, title: str):
                 description="测试描述",
                 price="99.00",
                 images=["https://img.alicdn.com/test.jpg"],
-                status="ready",
+                status=status,
             )
         )
     )
@@ -186,3 +186,22 @@ def test_account_cannot_start_parallel_publish_batches(tmp_path):
 
     with pytest.raises(ValueError, match=f"#{active.id}"):
         asyncio.run(batch_repository.create("acc", [second.id], "automatic"))
+
+
+def test_automatic_batch_accepts_draft_but_manual_batch_requires_ready(tmp_path):
+    db_path = str(tmp_path / "app.sqlite3")
+    draft_repository = SqliteListingDraftRepository(db_path)
+    batch_repository = SqlitePublishBatchRepository(db_path)
+    automatic_draft = _save_ready_draft(
+        draft_repository, "7001", "直接自动发布", status="draft"
+    )
+    automatic = asyncio.run(
+        batch_repository.create("auto-acc", [automatic_draft.id], "automatic")
+    )
+    assert automatic.jobs[0].status == "queued"
+
+    manual_draft = _save_ready_draft(
+        draft_repository, "7002", "人工流程草稿", status="draft"
+    )
+    with pytest.raises(ValueError, match="人工发布批次"):
+        asyncio.run(batch_repository.create("manual-acc", [manual_draft.id], "manual"))

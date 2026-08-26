@@ -10,7 +10,7 @@
 2. 店铺任务通过正常浏览器会话滚动读取可访问商品，再逐条复用单品导入链路。
 3. 采集标题、描述、价格、图片、来源商品 ID，以及可获取的卖家和店铺信息。
 4. 同时保存不可编辑的 `source_snapshot` 和可编辑的草稿字段。
-5. 编辑草稿并将状态改为 `ready`。
+5. 手动模式下编辑草稿并将状态改为 `ready`；自动模式可跳过此步骤。
 6. 选择一个或多个 `ready` 草稿及闲鱼账号，创建发布批次，并选择发布方式。
 7. `manual` 模式逐件预填后停留页面，由用户检查、点击发布并回到系统确认。
 8. `automatic` 模式可并行打开并预填少量页面，但最终点击发布严格串行，确认上一件成功后才提交下一件。
@@ -32,6 +32,8 @@
 `SourceListing` 是采集器的标准输出。店铺采集器只枚举商品 ID；`ShopImportService` 对每个商品调用 `ListingDraftService.import_from_url`，因此详情解析、来源快照、查重和建草稿都复用单品逻辑。同一平台和 `source_item_id` 有数据库唯一约束，再次同步会汇总为新增、已存在和失败。
 
 店铺任务状态包括 `pending`、`running`、`completed`、`needs_attention` 和 `failed`，进度持久化为 `total/imported/skipped/failed`。登录失效或触发人工验证时任务进入 `needs_attention` 并停止，不继续请求。
+
+店铺导入请求可携带 `publish_mode=automatic` 与目标账号。系统只把本次 `imported` 的新草稿直接加入自动发布批次，`skipped` 的既有商品不会重复发布。导入任务持久化 `publish_batch_id`，页面刷新后仍能继续查询发布进度。商品库在自动模式下允许批量选择 `draft/ready` 商品，并支持全选后逐项取消；人工模式仍只允许选择 `ready` 商品。
 
 ### 发布批次
 
@@ -78,7 +80,7 @@
 
 店铺导入：
 
-- `POST /api/shop-imports`，请求体 `{ "url": "店铺 URL" }`，返回 `202`。
+- `POST /api/shop-imports`，请求体支持 `url`、`publish_mode`、`publish_account_name`，返回 `202`。
 - `GET /api/shop-imports/{batch_id}`，查询任务进度、汇总和逐项结果。
 
 交互式接口文档可在后端启动后访问 `http://127.0.0.1:8000/docs`。

@@ -52,6 +52,7 @@ def bootstrap_sqlite_storage(
             _migrate_metrics_schema(conn)
             _migrate_listing_draft_schema(conn)
             _migrate_publish_batch_schema(conn)
+            _migrate_shop_import_schema(conn)
             _import_tasks_if_needed(conn, legacy_config_file)
             _import_results_if_needed(conn, legacy_result_dir)
             _import_price_snapshots_if_needed(conn, legacy_price_history_dir)
@@ -85,6 +86,28 @@ def _migrate_publish_batch_schema(conn) -> None:
     for name, definition in additions.items():
         if name not in columns:
             conn.execute(f"ALTER TABLE publish_batches ADD COLUMN {name} {definition}")
+            changed = True
+    if changed:
+        conn.commit()
+
+
+def _migrate_shop_import_schema(conn) -> None:
+    """为已有店铺导入任务补充自动发布关联。"""
+    columns = {
+        str(row["name"])
+        for row in conn.execute("PRAGMA table_info(shop_import_batches)")
+    }
+    additions = {
+        "publish_mode": "TEXT NOT NULL DEFAULT 'manual'",
+        "publish_account_name": "TEXT",
+        "publish_batch_id": "INTEGER",
+    }
+    changed = False
+    for name, definition in additions.items():
+        if name not in columns:
+            conn.execute(
+                f"ALTER TABLE shop_import_batches ADD COLUMN {name} {definition}"
+            )
             changed = True
     if changed:
         conn.commit()

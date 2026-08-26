@@ -226,6 +226,9 @@ SCHEMA_STATEMENTS = (
         source_shop_url TEXT NOT NULL,
         source_seller_id TEXT,
         source_shop_name TEXT,
+        publish_mode TEXT NOT NULL DEFAULT 'manual',
+        publish_account_name TEXT,
+        publish_batch_id INTEGER,
         status TEXT NOT NULL DEFAULT 'pending'
             CHECK(status IN ('pending', 'running', 'completed', 'needs_attention', 'failed')),
         total INTEGER NOT NULL DEFAULT 0,

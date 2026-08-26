@@ -60,6 +60,7 @@ def get_shop_import_service() -> ShopImportService:
         SqliteShopImportRepository(),
         XianyuShopCollector(),
         listing_service,
+        get_publish_batch_service(),
     )
 
 
